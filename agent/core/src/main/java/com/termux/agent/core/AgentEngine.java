@@ -1,0 +1,405 @@
+package com.termux.agent.core;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.termux.agent.core.config.AgentConfig;
+import com.termux.agent.core.context.ContextCompactor;
+import com.termux.agent.core.context.TokenEstimator;
+import com.termux.agent.core.llm.LlmClient;
+import com.termux.agent.core.llm.LlmException;
+import com.termux.agent.core.llm.LlmRequest;
+import com.termux.agent.core.llm.LlmResponse;
+import com.termux.agent.core.llm.LlmStreamListener;
+import com.termux.agent.core.message.Message;
+import com.termux.agent.core.message.ToolCall;
+import com.termux.agent.core.permission.AlwaysAllowPermission;
+import com.termux.agent.core.permission.DoomLoopGuard;
+import com.termux.agent.core.permission.PermissionDecision;
+import com.termux.agent.core.permission.ToolPermission;
+import com.termux.agent.core.session.Session;
+import com.termux.agent.core.tool.CommandOutputListener;
+import com.termux.agent.core.tool.CommandRunner;
+import com.termux.agent.core.tool.Tool;
+import com.termux.agent.core.tool.ToolContext;
+import com.termux.agent.core.tool.ToolRegistry;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+public final class AgentEngine {
+
+    private static final String EMPTY_RESPONSE_PLACEHOLDER = "(the model returned an empty response)";
+
+    private final AgentConfig config;
+    private final LlmClient llmClient;
+    private final ToolRegistry toolRegistry;
+    private final CommandRunner commandRunner;
+    private final ToolPermission permission;
+    private final Session session;
+    private final AtomicBoolean cancelled = new AtomicBoolean();
+    private boolean autoCompactFailed;
+
+    public AgentEngine(
+            AgentConfig config,
+            LlmClient llmClient,
+            ToolRegistry toolRegistry,
+            CommandRunner commandRunner,
+            ToolPermission permission) {
+        this(config, llmClient, toolRegistry, commandRunner, permission, new Session());
+    }
+
+    public AgentEngine(
+            AgentConfig config,
+            LlmClient llmClient,
+            ToolRegistry toolRegistry,
+            CommandRunner commandRunner,
+            ToolPermission permission,
+            Session session) {
+        this.config = config;
+        this.llmClient = llmClient;
+        this.toolRegistry = toolRegistry;
+        this.commandRunner = commandRunner;
+        this.permission = permission == null ? new AlwaysAllowPermission() : permission;
+        this.session = session == null ? new Session() : session;
+    }
+
+    public Session session() {
+        return session;
+    }
+
+    public void cancel() {
+        cancelled.set(true);
+    }
+
+    public boolean isCancelled() {
+        return cancelled.get();
+    }
+
+    public String run(String userPrompt, AgentListener listener) {
+        return run(userPrompt, null, listener);
+    }
+
+    /** Runs with images attached to the user message (data: or https: URLs). */
+    public String run(String userPrompt, java.util.List<String> images, AgentListener listener) {
+        AgentListener safeListener = listener == null ? new AgentListener() {
+        } : listener;
+        cancelled.set(false);
+        autoCompactFailed = false;
+        session.add(images == null || images.isEmpty() ? Message.user(userPrompt) : Message.user(userPrompt, images));
+        safeListener.onUserMessage(userPrompt);
+        DoomLoopGuard guard = new DoomLoopGuard(config.maxRepeatedToolCalls());
+        String finalContent = "";
+        int maxSteps = config.maxSteps();
+        for (int step = 1; maxSteps <= 0 || step <= maxSteps; step++) {
+            if (cancelled.get()) {
+                return stopCancelled(safeListener);
+            }
+            safeListener.onStep(step);
+            if (cancelled.get()) {
+                return stopCancelled(safeListener);
+            }
+            LlmResponse response;
+            int sentCount;
+            try {
+                maybeAutoCompact(safeListener);
+                boolean retried = false;
+                int failures = 0;
+                while (true) {
+                    List<Message> sent = session.messages();
+                    sentCount = sent.size();
+                    try {
+                        response = llmClient.chat(buildRequest(sent), streamListener(safeListener));
+                        break;
+                    } catch (CancelledException e) {
+                        throw e;
+                    } catch (RuntimeException e) {
+                        // The provider rejected the request for being too long: compact and
+                        // retry once instead of failing the run.
+                        if (!retried && isContextOverflow(e) && compact(safeListener, true)) {
+                            retried = true;
+                            continue;
+                        }
+                        // Server unreachable, timed out, overloaded or rate limited: wait and
+                        // try again instead of failing the whole run.
+                        if (e instanceof LlmException && ((LlmException) e).isRetryable()
+                                && !isContextOverflow(e) && failures < config.maxRetries()) {
+                            failures++;
+                            long delay = retryDelayMs(config.retryBaseDelayMs(), failures, ((LlmException) e).retryAfterMs());
+                            safeListener.onRetry(failures, config.maxRetries(), delay, e);
+                            sleepUnlessCancelled(delay);
+                            continue;
+                        }
+                        safeListener.onError(e);
+                        throw e;
+                    }
+                }
+            } catch (CancelledException e) {
+                return stopCancelled(safeListener);
+            }
+            if (response == null) {
+                throw new IllegalStateException("llm client returned null response");
+            }
+            if (response.inputTokens() > 0) {
+                session.recordPromptTokens(response.inputTokens(), sentCount);
+            }
+            if (response.tokensPerSecond() > 0) {
+                safeListener.onGenerationStats(response.tokensPerSecond(), response.outputTokens());
+            }
+            if (response.content().isEmpty() && !response.hasToolCalls()) {
+                // Storing an assistant message with neither content nor tool calls makes the
+                // next request invalid ("Assistant message must contain either 'content' or
+                // 'tool_calls'"). Record a placeholder so the session stays valid.
+                session.add(Message.assistant(EMPTY_RESPONSE_PLACEHOLDER, null));
+                reportUsage(safeListener, response.inputTokens() > 0);
+                safeListener.onComplete(EMPTY_RESPONSE_PLACEHOLDER);
+                return EMPTY_RESPONSE_PLACEHOLDER;
+            }
+            session.add(Message.assistant(response.content(), response.toolCalls()));
+            reportUsage(safeListener, response.inputTokens() > 0);
+            finalContent = response.content();
+            if (!response.hasToolCalls()) {
+                safeListener.onComplete(finalContent);
+                return finalContent;
+            }
+            for (ToolCall call : response.toolCalls()) {
+                if (cancelled.get()) {
+                    return stopCancelled(safeListener);
+                }
+                safeListener.onToolCallArgsComplete(call.id(), call.name(), call.arguments());
+                String result = executeTool(call, guard, safeListener);
+                session.add(Message.toolResult(call.id(), result));
+                safeListener.onToolResult(call.id(), call.name(), result);
+            }
+        }
+        String stopped = "Stopped: max steps reached";
+        session.add(Message.assistant(stopped, null));
+        safeListener.onComplete(stopped);
+        return stopped;
+    }
+
+    /** Compacts the conversation on request (e.g. a "/compact" command). */
+    public String compactNow(AgentListener listener) {
+        AgentListener safeListener = listener == null ? new AgentListener() {
+        } : listener;
+        cancelled.set(false);
+        String result;
+        try {
+            result = compact(safeListener, false) ? "Context compacted" : "Context not compacted";
+        } catch (CancelledException e) {
+            result = "Stopped by user";
+        }
+        safeListener.onComplete(result);
+        return result;
+    }
+
+    /** Estimated tokens the conversation would occupy in the next request. */
+    public long estimateContextTokens() {
+        return TokenEstimator.session(session,
+                TokenEstimator.text(systemText()) + TokenEstimator.tools(toolRegistry.specs()));
+    }
+
+    private void maybeAutoCompact(AgentListener listener) {
+        long used = estimateContextTokens();
+        int window = config.contextWindow();
+        listener.onContextUsage(used, window, false);
+        if (window <= 0 || autoCompactFailed || used < (long) (window * config.compactThreshold())) {
+            return;
+        }
+        if (!compact(listener, true)) {
+            // Do not retry (and fail again) on every step of this run.
+            autoCompactFailed = true;
+        }
+    }
+
+    private boolean compact(AgentListener listener, boolean automatic) {
+        long before = estimateContextTokens();
+        listener.onCompactionStart(before, automatic);
+        ContextCompactor.Result result;
+        try {
+            result = new ContextCompactor(llmClient).compact(
+                    config.model(),
+                    config.extraBody(),
+                    session.id(),
+                    session.summary(),
+                    session.messages(),
+                    config.contextWindow(),
+                    new LlmStreamListener() {
+                        @Override
+                        public void onTextDelta(String delta) {
+                            checkCancelled();
+                        }
+
+                        @Override
+                        public void onReasoningDelta(String delta) {
+                            checkCancelled();
+                        }
+                    });
+        } catch (CancelledException e) {
+            listener.onCompactionFailed("Stopped by user");
+            throw e;
+        } catch (RuntimeException e) {
+            listener.onCompactionFailed(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            return false;
+        }
+        if (result == null) {
+            listener.onCompactionFailed("Nothing to compact yet");
+            return false;
+        }
+        session.compact(result.summary, result.remaining);
+        long after = estimateContextTokens();
+        listener.onCompactionComplete(before, after, result.summary);
+        listener.onContextUsage(after, config.contextWindow(), false);
+        return true;
+    }
+
+    private void reportUsage(AgentListener listener, boolean exact) {
+        listener.onContextUsage(estimateContextTokens(), config.contextWindow(), exact);
+    }
+
+    private String systemText() {
+        String prompt = config.systemPrompt() == null ? "" : config.systemPrompt().trim();
+        String summary = session.summary();
+        if (summary.isEmpty()) {
+            return prompt;
+        }
+        return (prompt.isEmpty() ? "" : prompt + "\n\n")
+                + "## Summary of the earlier conversation (compacted)\n" + summary;
+    }
+
+    private LlmRequest buildRequest(List<Message> sessionMessages) {
+        List<Message> messages = new ArrayList<>(sessionMessages.size() + 1);
+        String system = systemText();
+        if (!system.isEmpty()) {
+            messages.add(Message.system(system));
+        }
+        messages.addAll(sessionMessages);
+        return new LlmRequest(
+                config.model(),
+                messages,
+                toolRegistry.specs(),
+                config.temperature(),
+                "auto",
+                config.extraBody(),
+                session.id());
+    }
+
+    private LlmStreamListener streamListener(AgentListener listener) {
+        return new LlmStreamListener() {
+            @Override
+            public void onTextDelta(String delta) {
+                checkCancelled();
+                listener.onAssistantTextDelta(delta);
+            }
+
+            @Override
+            public void onReasoningDelta(String delta) {
+                checkCancelled();
+                listener.onReasoningDelta(delta);
+            }
+
+            @Override
+            public void onToolCallStart(String id, String name) {
+                checkCancelled();
+                listener.onToolCallStart(id, name);
+            }
+
+            @Override
+            public void onToolCallArgsDelta(String id, String argsDelta) {
+                checkCancelled();
+                listener.onToolCallArgsDelta(id, argsDelta);
+            }
+        };
+    }
+
+    static boolean isContextOverflow(Throwable error) {
+        String msg = error.getMessage();
+        if (msg == null) {
+            return false;
+        }
+        msg = msg.toLowerCase(Locale.ROOT);
+        return msg.contains("context length") || msg.contains("context_length")
+                || msg.contains("maximum context") || msg.contains("context window")
+                || msg.contains("exceed_context") || msg.contains("exceeds the context")
+                || msg.contains("prompt is too long") || msg.contains("too many tokens")
+                || msg.contains("reduce the length") || msg.contains("input is too long") || msg.contains("context size")
+                || msg.contains("exceeds the available context");
+    }
+
+    private String stopCancelled(AgentListener listener) {
+        String stopped = "Stopped by user";
+        session.add(Message.assistant(stopped, null));
+        listener.onComplete(stopped);
+        return stopped;
+    }
+
+    private String executeTool(ToolCall call, DoomLoopGuard guard, AgentListener listener) {
+        JsonObject args;
+        try {
+            args = JsonParser.parseString(call.arguments()).getAsJsonObject();
+        } catch (Exception e) {
+            return "Error: invalid tool arguments: " + e.getMessage();
+        }
+        String signature = call.name() + ":" + args.toString();
+        if (guard.isLoop(signature)) {
+            return "Blocked: repeated identical tool call";
+        }
+        PermissionDecision decision = permission.check(call, args);
+        if (!decision.allowed()) {
+            return "Permission denied: " + decision.reason();
+        }
+        Tool tool = toolRegistry.get(call.name());
+        if (tool == null) {
+            return "Error: unknown tool: " + call.name();
+        }
+        CommandOutputListener outputListener = new CommandOutputListener() {
+            @Override
+            public void onOutput(String delta) {
+                listener.onCommandOutput(call.id(), call.name(), delta);
+            }
+
+            @Override
+            public void onError(String delta) {
+                listener.onCommandErrorOutput(call.id(), call.name(), delta);
+            }
+        };
+        try {
+            return tool.execute(args, new ToolContext(config.workingDir(), commandRunner, outputListener, cancelled::get));
+        } catch (Exception e) {
+            return "Error: " + e.getClass().getSimpleName() + ": " + e.getMessage();
+        }
+    }
+
+    /** base, 2x, 4x, 8x, then 15x (2s → 2, 4, 8, 16, 30s); a longer Retry-After (max 2 min) wins. */
+    static long retryDelayMs(long base, int attempt, long retryAfterMs) {
+        long backoff = Math.min(base * 15, base << Math.min(attempt - 1, 4));
+        return Math.max(backoff, Math.min(retryAfterMs, 120_000L));
+    }
+
+    /** Sleeps in small steps so Stop takes effect during the wait. */
+    private void sleepUnlessCancelled(long ms) {
+        long end = System.currentTimeMillis() + ms;
+        while (System.currentTimeMillis() < end) {
+            checkCancelled();
+            try {
+                Thread.sleep(Math.min(200, Math.max(1, end - System.currentTimeMillis())));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new CancelledException();
+            }
+        }
+        checkCancelled();
+    }
+
+    private void checkCancelled() {
+        if (cancelled.get()) {
+            throw new CancelledException();
+        }
+    }
+
+    private static final class CancelledException extends RuntimeException {
+        CancelledException() {
+            super("cancelled");
+        }
+    }
+}
