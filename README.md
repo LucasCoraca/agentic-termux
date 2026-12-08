@@ -27,7 +27,7 @@ The agent talks to any **OpenAI-compatible API**: a llama.cpp / llama-swap / Oll
 - Edit and resend any earlier message (rolls the conversation back), retry on errors, and see live tokens per second.
 - Multiple saved conversations. History, including tool calls, is restored after the app restarts.
 - A context-window ring, `/compact`, and automatic compaction when the context fills up.
-- **Reasoning effort** per provider: *Default / Off / Low / Medium / High*. It's sent as `reasoning_effort`, and local llama.cpp servers also get `chat_template_kwargs.enable_thinking`.
+- **Reasoning effort** per provider: *Default / Off / Low / Medium / High*. Tap the model name in the chat header to change it, along with the model. It's sent as `reasoning_effort`, and local llama.cpp servers also get `chat_template_kwargs.enable_thinking`.
 - **Voice**: on-device Whisper dictation with silero VAD, and Kokoro read-aloud, via sherpa-onnx. Models download on first use.
 
 **Android**
