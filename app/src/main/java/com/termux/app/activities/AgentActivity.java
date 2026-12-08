@@ -746,6 +746,9 @@ public final class AgentActivity extends AppCompatActivity {
         mPromptInput.setText("");
         setStatus(getString(R.string.agent_status_running));
         closeDrawer();
+        if (autoReadEnabled()) {
+            mTts.prepare(); // Load the voice while the model thinks, so reading starts at once.
+        }
         AgentService.start(this, prompt, images, config, mConversation.id, mConversation.permissionMode, mServiceCallback);
     }
 

@@ -36,8 +36,10 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
 import okhttp3.OkHttpClient;
@@ -212,15 +214,50 @@ public final class AgentTts {
     private volatile Object mSpeakingKey;
     private volatile boolean mLoadingEngine;
 
-    // Worker-thread only.
+    // Synthesis worker only.
     private OfflineTts mTts;
     private String mLoadedModelId;
-    private AudioTrack mTrack;
+
+    // Playback thread only (mTrack is also read by stop() to mute it).
+    private volatile AudioTrack mTrack;
     private long mFramesWritten;
     private AudioFocusRequest mFocusRequest;
+    private long mSessionStart;
+    private boolean mFirstAudioLogged;
+
+    /**
+     * Synthesis and playback run on separate threads: the synthesizer queues each sentence's
+     * audio here as soon as it is generated and moves straight on to the next sentence, while
+     * the player keeps the AudioTrack fed. (Writing from the synthesis thread blocked it until
+     * the sentence had nearly finished playing, so every sentence boundary left a gap as long as
+     * the next sentence's synthesis.)
+     */
+    private final LinkedBlockingQueue<Pcm> mPcm = new LinkedBlockingQueue<>();
+    /** Samples queued but not yet handed to the AudioTrack; caps how far synthesis runs ahead. */
+    private final AtomicLong mQueuedSamples = new AtomicLong();
+    private static final int MAX_AHEAD_SECONDS = 60;
+
+    private static final class Pcm {
+        static final int AUDIO = 0, END = 1, RELEASE = 2;
+        final int kind;
+        final float[] samples;
+        final int sampleRate;
+        final int generation;
+
+        Pcm(int kind, float[] samples, int sampleRate, int generation) {
+            this.kind = kind;
+            this.samples = samples;
+            this.sampleRate = sampleRate;
+            this.generation = generation;
+        }
+    }
 
     private AgentTts(Context context) {
         mContext = context;
+        Thread player = new Thread(this::playLoop, "agent-tts-play");
+        player.setDaemon(true);
+        player.setPriority(Thread.MAX_PRIORITY - 1);
+        player.start();
     }
 
     // ---------------------------------------------------------------- listeners / state
@@ -544,14 +581,83 @@ public final class AgentTts {
         enqueue(String.format(language.sample, VOICES[voiceIndex(voice)][1]), this, language.code);
     }
 
-    /** Queues {@code text} (one or a few sentences) in {@code languageCode} after what is playing. */
+    /**
+     * Queues {@code text} in {@code languageCode} after what is playing, one sentence per
+     * synthesis job so each sentence starts playing as soon as it is ready (the engine returns a
+     * whole multi-sentence input in one piece). When nothing is playing yet, a long first sentence
+     * is cut at a clause so the first sound comes quickly.
+     */
     void enqueue(String text, Object key, String languageCode) {
         final String spoken = cleanForSpeech(text);
         if (spoken.isEmpty() || !containsLetter(spoken)) {
             return;
         }
+        boolean starting = !mSpeaking; // stop() clears it; stale jobs may still be counted.
+        for (String piece : speechChunks(spoken, starting)) {
+            if (containsLetter(piece)) {
+                enqueueOne(piece, key, languageCode);
+            }
+        }
+    }
+
+    private static final Pattern SENTENCE_END = Pattern.compile(
+            "(?<=[.!?…])[\"'”’)\\]]*\\s+(?=[\"'“‘(\\[]?[\\p{Lu}\\p{N}\\p{Lo}])|(?<=[。！？])");
+    private static final Pattern CLAUSE_END = Pattern.compile("[,;:，；：、]\\s+|\\s+[—–]\\s+");
+    /** Sentences shorter than this are joined with the next one (keeps prosody natural). */
+    private static final int MIN_CHUNK = 24;
+    /** A first sentence longer than this is cut at a clause boundary. */
+    private static final int FIRST_CHUNK_MAX = 90;
+
+    /** Splits text into sentence-sized synthesis chunks. Visible for tests. */
+    static List<String> speechChunks(String text, boolean shortFirst) {
+        List<String> out = new java.util.ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        for (String sentence : SENTENCE_END.split(text.trim())) {
+            String t = sentence.trim();
+            if (t.isEmpty()) {
+                continue;
+            }
+            if (current.length() > 0) {
+                current.append(' ');
+            }
+            current.append(t);
+            if (current.length() >= MIN_CHUNK) {
+                out.add(current.toString());
+                current.setLength(0);
+            }
+        }
+        if (current.length() > 0) {
+            if (!out.isEmpty() && current.length() < MIN_CHUNK) {
+                out.set(out.size() - 1, out.get(out.size() - 1) + " " + current);
+            } else {
+                out.add(current.toString());
+            }
+        }
+        if (shortFirst && !out.isEmpty() && out.get(0).length() > FIRST_CHUNK_MAX) {
+            String first = out.get(0);
+            java.util.regex.Matcher m = CLAUSE_END.matcher(first);
+            int cut = -1;
+            while (m.find()) {
+                if (m.start() >= MIN_CHUNK) {
+                    cut = m.end();
+                    break;
+                }
+            }
+            if (cut > 0 && first.length() - cut >= MIN_CHUNK) {
+                out.set(0, first.substring(0, cut).trim());
+                out.add(1, first.substring(cut).trim());
+            }
+        }
+        return out;
+    }
+
+    private void enqueueOne(String spoken, Object key, String languageCode) {
         final int generation = mGeneration.get();
         mQueued.incrementAndGet();
+        if (!mSpeaking) {
+            mSessionStart = System.currentTimeMillis();
+            mFirstAudioLogged = false;
+        }
         mSpeaking = true;
         mSpeakingKey = key;
         notifyChanged();
@@ -567,7 +673,7 @@ public final class AgentTts {
                 notifyChanged();
             } finally {
                 if (mQueued.decrementAndGet() == 0) {
-                    finishSession(generation);
+                    endSession(generation);
                 }
             }
         });
@@ -584,18 +690,32 @@ public final class AgentTts {
 
     /** Stops speech immediately and drops anything queued. */
     public void stop() {
-        mGeneration.incrementAndGet();
+        int generation = mGeneration.incrementAndGet();
         AudioTrack track = mTrack;
         if (track != null) {
             try {
-                track.setVolume(0f); // Instant silence; the worker flushes and releases it.
+                track.setVolume(0f); // Instant silence; the player flushes and releases it.
             } catch (IllegalStateException ignored) {
             }
         }
+        mPcm.clear();
+        mQueuedSamples.set(0);
+        mPcm.offer(new Pcm(Pcm.RELEASE, null, 0, generation));
         if (mSpeaking) {
             mSpeaking = false;
             notifyChanged();
         }
+    }
+
+    /**
+     * Loads the voice model in the background if it is not loaded yet, so speech that comes
+     * soon (e.g. auto-read of a reply that is being generated) starts without the load delay.
+     */
+    public void prepare() {
+        if (mTts != null || !isInstalled(selectedModelId())) {
+            return;
+        }
+        mSpeechWorker.execute(this::ensureEngine);
     }
 
     /** Releases the model from memory (e.g. after changing model). */
@@ -660,11 +780,19 @@ public final class AgentTts {
                 mPeak = Math.max(mPeak, Math.abs(v));
             }
             try {
-                write(samples, mSampleRate, mGenerationId);
+                // Hand the audio to the player and keep synthesizing; only wait if we are
+                // a long way ahead of playback (bounds memory on very long messages).
+                mQueuedSamples.addAndGet(samples.length);
+                mPcm.offer(new Pcm(Pcm.AUDIO, samples, mSampleRate, mGenerationId));
+                while (mGenerationId == mGeneration.get()
+                        && mQueuedSamples.get() > (long) mSampleRate * MAX_AHEAD_SECONDS) {
+                    Thread.sleep(100);
+                }
             } catch (Throwable t) {
                 // Never let an exception escape into native code (it would abort the process).
-                mError = "Audio playback failed: " + t.getMessage();
-                mGeneration.incrementAndGet();
+                if (t instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                }
                 return 0;
             }
             return mGenerationId == mGeneration.get() ? 1 : 0;
@@ -772,12 +900,57 @@ public final class AgentTts {
         mLoadedModelId = null;
     }
 
+    /** Playback thread: plays queued audio in order and closes the session when it runs out. */
+    private void playLoop() {
+        while (true) {
+            Pcm p;
+            try {
+                p = mPcm.take();
+            } catch (InterruptedException e) {
+                return;
+            }
+            try {
+                switch (p.kind) {
+                    case Pcm.AUDIO:
+                        mQueuedSamples.addAndGet(-p.samples.length);
+                        if (p.generation == mGeneration.get()) {
+                            write(p.samples, p.sampleRate, p.generation);
+                        }
+                        break;
+                    case Pcm.END:
+                        if (p.generation == mGeneration.get()) {
+                            finishSession(p.generation);
+                        }
+                        break;
+                    case Pcm.RELEASE:
+                        // After stop(): drop the muted track. New speech opens a fresh one.
+                        releaseTrack();
+                        abandonFocus();
+                        break;
+                    default:
+                        break;
+                }
+            } catch (Throwable t) {
+                Log.w(LOG_TAG, "playback failed", t);
+                mError = "Audio playback failed: " + t.getMessage();
+                mGeneration.incrementAndGet();
+                mPcm.clear();
+                mQueuedSamples.set(0);
+                releaseTrack();
+                abandonFocus();
+                mSpeaking = false;
+                mSpeakingKey = null;
+                notifyChanged();
+            }
+        }
+    }
+
     private void write(float[] samples, int sampleRate, int generation) {
         if (mTrack == null || mTrack.getSampleRate() != sampleRate) {
             releaseTrack();
             int min = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT);
-            int bufferBytes = Math.max(min, sampleRate / 4 * 4); // ~250 ms
-            mTrack = new AudioTrack(
+            int bufferBytes = Math.max(min, sampleRate / 2 * 4); // ~500 ms
+            AudioTrack track = new AudioTrack(
                     new AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_ASSISTANT)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -790,9 +963,14 @@ public final class AgentTts {
                     bufferBytes, AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE);
             mFramesWritten = 0;
             requestFocus();
-            mTrack.play();
+            track.play();
+            mTrack = track;
         }
-        // Small chunks so a stop() is noticed quickly even while the buffer is full.
+        if (!mFirstAudioLogged) {
+            mFirstAudioLogged = true;
+            Log.d(LOG_TAG, "first audio after " + (System.currentTimeMillis() - mSessionStart) + "ms");
+        }
+        // Small slices so a stop() is noticed quickly even while the buffer is full.
         int chunk = sampleRate / 20;
         for (int offset = 0; offset < samples.length; offset += chunk) {
             if (generation != mGeneration.get()) {
@@ -806,24 +984,34 @@ public final class AgentTts {
         }
     }
 
-    /** Called on the worker when the queue drains: let audio finish (unless stopped), then release. */
+    /** Synthesis worker, when its queue drains: the player finishes once the audio has played. */
+    private void endSession(int generation) {
+        mPcm.offer(new Pcm(Pcm.END, null, 0, generation));
+    }
+
+    /** Playback thread: let the audio finish (unless stopped or more arrives), then release. */
     private void finishSession(int generation) {
         AudioTrack track = mTrack;
-        if (track != null && generation == mGeneration.get()) {
+        if (track != null) {
             long deadline = System.currentTimeMillis() + 30_000;
-            while (generation == mGeneration.get() && mQueued.get() == 0
+            while (generation == mGeneration.get() && mQueued.get() == 0 && mPcm.isEmpty()
                     && (track.getPlaybackHeadPosition() & 0xFFFFFFFFL) < mFramesWritten
                     && System.currentTimeMillis() < deadline) {
                 try {
-                    Thread.sleep(40);
+                    Thread.sleep(20);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     break;
                 }
             }
         }
-        if (mQueued.get() > 0) {
-            return; // More speech arrived while draining; keep the track.
+        if (mQueued.get() > 0 || !mPcm.isEmpty() || generation != mGeneration.get()) {
+            return; // More speech arrived while draining (or it was stopped); keep going.
+        }
+        if (track != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            Log.d(LOG_TAG, "session done in " + (System.currentTimeMillis() - mSessionStart) + "ms, "
+                    + (mFramesWritten * 1000 / Math.max(1, track.getSampleRate())) + "ms of audio, underruns="
+                    + track.getUnderrunCount());
         }
         releaseTrack();
         abandonFocus();
