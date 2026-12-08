@@ -1,0 +1,112 @@
+# Agentic Termux
+
+A fork of [Termux](https://github.com/termux/termux-app) with a built-in AI agent. Open the **Agent** screen, describe what you want, and the agent runs shell commands, reads and writes files, and calls Termux:API on your phone to get it done. It streams its reasoning and every tool call so you can watch, and it asks before running anything unless you allow it not to.
+
+The agent talks to any **OpenAI-compatible API**: a llama.cpp / llama-swap / Ollama server on your own network, or a hosted provider (OpenRouter, OpenAI, Gemini, Groq, DeepSeek, Mistral, OpenCode Zen…). Nothing leaves the phone except requests to the server you configure.
+
+<p>
+  <img src="docs/screenshots/chat.png" width="24%" alt="Agent answering with a table after running shell commands">
+  <img src="docs/screenshots/tools.png" width="24%" alt="Thinking and shell tool calls">
+  <img src="docs/screenshots/approval.png" width="24%" alt="Permission prompt before running a shell command">
+  <img src="docs/screenshots/vision.png" width="24%" alt="Model reading an attached screenshot of Termux errors">
+</p>
+
+## Features
+
+**Agent**
+- Tools: `shell` (live output streamed into the chat), `read`, `write`, `list`, `termux_api` (battery, notifications, camera, location… needs the [Termux:API](https://github.com/termux/termux-api) app), and `skill`.
+- **Ask** mode asks before each tool call (*Deny / Allow once / Always allow*). **Free** mode (the lock button) runs tools without asking. The mode is per conversation.
+- A loop guard stops the agent when it keeps repeating the identical tool call.
+- **MCP servers** from `~/.agent/mcp.json`, in the Claude Desktop `{"mcpServers": {...}}` format (local commands over stdio, or remote servers over HTTP / SSE).
+- **Skills** from `~/.agent/skills/<name>/SKILL.md`; `~/.claude/skills` is read too.
+- Runs in a foreground service, so a reply keeps going when you switch apps.
+
+**Chat**
+- Markdown with tables and code blocks. Collapsible *Thought* sections and expandable tool cards.
+- **Image attachments** from the gallery, the camera or files, for models with vision. Vision support is detected automatically and can be overridden.
+- Edit and resend any earlier message (rolls the conversation back), retry on errors, and see live tokens per second.
+- Multiple saved conversations. History, including tool calls, is restored after the app restarts.
+- A context-window ring, `/compact`, and automatic compaction when the context fills up.
+- **Reasoning effort** per provider: *Default / Off / Low / Medium / High*. It's sent as `reasoning_effort`, and local llama.cpp servers also get `chat_template_kwargs.enable_thinking`.
+- **Voice**: on-device Whisper dictation with silero VAD, and Kokoro read-aloud, via sherpa-onnx. Models download on first use.
+
+**Android**
+- **Notifications** when a reply finishes, or when the agent needs permission, while you're in another app. Tapping one opens that conversation.
+- A second launcher icon, **Agent**, that opens straight into the agent as its own task, next to the normal Termux icon.
+- **Foldables and tablets**: on wide screens the conversation list stays open as a side pane.
+
+<p>
+  <img src="docs/screenshots/wide_vision.png" width="49%" alt="Wide layout with conversation side pane">
+  <img src="docs/screenshots/wide_chat.png" width="49%" alt="Wide layout showing a table answer">
+</p>
+
+<p>
+  <img src="docs/screenshots/attach.png" width="24%" alt="Composer with an image attached">
+  <img src="docs/screenshots/effort.png" width="24%" alt="Reasoning effort dialog">
+  <img src="docs/screenshots/settings.png" width="24%" alt="Agent settings">
+  <img src="docs/screenshots/launcher.png" width="24%" alt="Termux and Agent launcher icons">
+</p>
+
+<p>
+  <img src="docs/screenshots/notify_reply.png" width="49%" alt="Response ready notification">
+  <img src="docs/screenshots/notify_permission.png" width="49%" alt="Agent needs permission notification">
+</p>
+
+## Getting started
+
+1. Install the APK. Download it from the [Actions](../../actions) artifacts or build it yourself (see below). It replaces an existing Termux install from F-Droid/GitHub only if it's signed with the same key, so uninstall that first or use a separate device or profile.
+2. Open **Agent** (or long-press the Termux terminal → **More… → Agent**), then **⋮ → Settings → Add provider**.
+3. Pick a preset, or enter a base URL, an API key and a model. The model list is fetched from the server.
+
+### Using a server on your computer
+
+Any OpenAI-compatible server works. For llama.cpp:
+
+```sh
+llama-server -m model.gguf --host 0.0.0.0 --port 8080 --jinja
+```
+
+Then set the base URL to `http://<your-computer-ip>:8080/v1`. The default, `http://127.0.0.1:8080/v1`, also works if you forward the port over USB with `adb reverse tcp:8080 tcp:8080`, or if you run the server inside Termux itself.
+
+The model needs to support **tool calling** (for llama.cpp, use `--jinja` with a model whose chat template supports tools). For image attachments it also needs vision support (an `--mmproj` file).
+
+### MCP and skills
+
+```jsonc
+// ~/.agent/mcp.json
+{
+  "mcpServers": {
+    "fetch": { "command": "uvx", "args": ["mcp-server-fetch"] },
+    "remote": { "type": "http", "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer …" } }
+  }
+}
+```
+
+A skill is a folder with a `SKILL.md` (with `name` and `description` frontmatter) in `~/.agent/skills/`. The agent sees the list of skills and loads one when it's relevant.
+
+## Building
+
+Requirements: JDK 17, an Android SDK with platform 36, build-tools 35/36, and NDK 29.0.14206865.
+
+```sh
+export TERMUX_SPLIT_APKS_FOR_DEBUG_BUILDS=0
+./gradlew :core:test assembleDebug
+# → app/build/outputs/apk/debug/termux-app_*_universal.apk
+```
+
+The agent logic (engine, OpenAI client, tools, MCP, compaction) is a plain Java library in [`agent/core`](agent/core) with its own unit tests. You can run it on a desktop against a server:
+
+```sh
+AGENT_BASE_URL=http://127.0.0.1:8080/v1 AGENT_MODEL=my-model \
+  ./gradlew :core:runCli -PagentArgs="List the files here"
+```
+
+The Android side lives in `app/src/main/java/com/termux/app/Agent*.java` and `app/.../activities/Agent*.java`. CI builds a debug APK on every push ([workflow](.github/workflows/build-debug-apk.yml)).
+
+## Credits and license
+
+Based on [Termux](https://github.com/termux/termux-app) by the Termux developers, released under **GPLv3 only**, like this fork. See [LICENSE.md](LICENSE.md). The original Termux README, with installation, plugin and contribution notes, is at [docs/TERMUX_README.md](docs/TERMUX_README.md).
+
+Speech uses [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) and [piper-phonemize](https://github.com/rhasspy/piper-phonemize); their notices are in [`app/src/main/assets/licenses/TTS-NOTICE.txt`](app/src/main/assets/licenses/TTS-NOTICE.txt). Fonts: Inter and OpenMono (OFL).
+
+This is an independent project, not affiliated with or endorsed by the Termux project.
