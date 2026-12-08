@@ -153,6 +153,39 @@ public final class AgentModelPicker {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(16), dp(4), dp(16), 0);
 
+        // Reasoning effort for the active provider, so it can be changed from the chat header.
+        TextView effortLabel = newRowView(0);
+        effortLabel.setText(R.string.agent_settings_effort);
+        effortLabel.setPadding(dp(4), dp(4), dp(4), dp(6));
+        box.addView(effortLabel);
+        LinearLayout effortRow = new LinearLayout(mActivity);
+        effortRow.setOrientation(LinearLayout.HORIZONTAL);
+        mEffortButtons.clear();
+        for (String effort : AgentProviders.EFFORTS) {
+            TextView button = new TextView(mActivity);
+            button.setGravity(Gravity.CENTER);
+            button.setMaxLines(1);
+            button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            button.setPadding(0, dp(8), 0, dp(8));
+            button.setText(AgentEffortDialog.label(mActivity, effort).split(" · ")[0]);
+            button.setContentDescription(AgentEffortDialog.label(mActivity, effort));
+            button.setOnClickListener(v -> {
+                AgentProviders.setEffort(mActivity, mActiveId, effort);
+                updateEffortButtons();
+                mOnPicked.onPicked();
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (!mEffortButtons.isEmpty()) {
+                lp.leftMargin = dp(3);
+            }
+            effortRow.addView(button, lp);
+            mEffortButtons.put(effort, button);
+        }
+        updateEffortButtons();
+        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowParams.bottomMargin = dp(12);
+        box.addView(effortRow, rowParams);
+
         EditText search = new EditText(mActivity);
         search.setHint(R.string.agent_model_search_hint);
         search.setSingleLine(true);
@@ -170,7 +203,7 @@ public final class AgentModelPicker {
         list.setSelector(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
         list.setAdapter(mAdapter);
         list.setOnItemClickListener((parent, view, position, id) -> pick(mRows.get(position)));
-        int height = Math.round(mActivity.getResources().getDisplayMetrics().heightPixels * 0.55f);
+        int height = Math.round(mActivity.getResources().getDisplayMetrics().heightPixels * 0.5f);
         LinearLayout.LayoutParams listParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height);
         listParams.topMargin = dp(8);
         box.addView(list, listParams);
@@ -279,6 +312,19 @@ public final class AgentModelPicker {
             }
         }
         return true;
+    }
+
+    private final java.util.LinkedHashMap<String, TextView> mEffortButtons = new java.util.LinkedHashMap<>();
+
+    private void updateEffortButtons() {
+        String current = AgentProviders.effort(mActivity, AgentProviders.active(mActivity));
+        for (java.util.Map.Entry<String, TextView> e : mEffortButtons.entrySet()) {
+            boolean selected = e.getKey().equals(current);
+            TextView b = e.getValue();
+            b.setSelected(selected);
+            b.setBackgroundResource(selected ? R.drawable.agent_bg_button_primary : R.drawable.agent_bg_button_neutral);
+            b.setTextColor(color(selected ? R.color.agent_send_fg : R.color.agent_text));
+        }
     }
 
     private void pick(Row row) {
