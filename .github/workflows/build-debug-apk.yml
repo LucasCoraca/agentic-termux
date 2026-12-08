@@ -25,21 +25,14 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - uses: android/setup-android@v3
+      - uses: android-actions/setup-android@v3
         with:
-          ndk-version: 29.0.14206865
-
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses
-
-      - name: Install Android SDK packages
-        run: |
-          sdkmanager --install \
-            "platform-tools" \
-            "platforms;android-36" \
-            "build-tools;35.0.0" \
-            "build-tools;36.0.0" \
-            "ndk;29.0.14206865"
+          packages: >-
+            platform-tools
+            platforms;android-36
+            build-tools;35.0.0
+            build-tools;36.0.0
+            ndk;29.0.14206865
 
       - name: Run agent core tests
         run: ./gradlew :core:test --no-daemon --console=plain
