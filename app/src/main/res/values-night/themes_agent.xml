@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <style name="Theme.Agent" parent="Theme.TermuxApp.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/agent_background</item>
+        <item name="android:statusBarColor">@color/agent_background</item>
+        <item name="android:navigationBarColor">@color/agent_background</item>
+        <item name="android:windowLightStatusBar" tools:targetApi="23">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">false</item>
+        <item name="android:fontFamily">@font/agent_inter</item>
+        <item name="fontFamily">@font/agent_inter</item>
+        <item name="android:textColorPrimary">@color/agent_text</item>
+        <item name="android:textColorSecondary">@color/agent_text_secondary</item>
+        <item name="android:textColorHint">@color/agent_text_tertiary</item>
+        <item name="colorAccent">@color/agent_link</item>
+        <item name="colorControlActivated">@color/agent_link</item>
+        <item name="colorControlNormal">@color/agent_text_secondary</item>
+        <item name="android:textColorHighlight">#663B5CF6</item>
+        <item name="alertDialogTheme">@style/Theme.Agent.Dialog</item>
+    </style>
+
+    <style name="Theme.Agent.Dialog" parent="ThemeOverlay.AppCompat.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/agent_bg_dialog</item>
+        <item name="android:fontFamily">@font/agent_inter</item>
+        <item name="fontFamily">@font/agent_inter</item>
+        <item name="android:textColorPrimary">@color/agent_text</item>
+        <item name="android:textColorSecondary">@color/agent_text_secondary</item>
+        <item name="android:textColorAlertDialogListItem">@color/agent_text</item>
+        <item name="colorAccent">@color/agent_link</item>
+        <item name="colorControlActivated">@color/agent_link</item>
+        <item name="colorControlNormal">@color/agent_text_secondary</item>
+        <item name="buttonBarButtonStyle">@style/Widget.Agent.DialogButton</item>
+    </style>
+
+    <style name="Widget.Agent.DialogButton" parent="Widget.AppCompat.Button.ButtonBar.AlertDialog">
+        <item name="android:textColor">@color/agent_link</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:fontFamily">@font/agent_inter</item>
+    </style>
+</resources>

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- OpenCode brand palette (github.com/anomalyco/opencode-android, MIT): dark -->
+<resources>
+    <color name="agent_background">#161616</color>
+    <color name="agent_background_fade">#D9161616</color>
+    <color name="agent_canvas_weak">#101010</color>
+    <color name="agent_code_band">#1C1C1C</color>
+    <color name="agent_user_bubble">#2E2E2E</color>
+    <color name="agent_surface_strong">#3A3A3A</color>
+    <color name="agent_text">#EDEDED</color>
+    <color name="agent_body_text">#DDDDDD</color>
+    <color name="agent_text_strong">#FAFAFA</color>
+    <color name="agent_text_secondary">#AEAEAE</color>
+    <color name="agent_text_tertiary">#8A8A8A</color>
+    <color name="agent_border">#2D2D2D</color>
+    <color name="agent_border_strong">#454545</color>
+    <color name="agent_accent">#DBDBDB</color>
+    <color name="agent_send_fg">#111114</color>
+    <color name="agent_link">#A2BCFF</color>
+    <color name="agent_error">#F17471</color>
+    <color name="agent_warning">#FF9F0A</color>
+    <color name="agent_success">#6BD586</color>
+    <color name="agent_floating">#222222</color>
+    <color name="agent_selected_row">#1AEDEDED</color>
+    <color name="agent_row_divider">#1AFFFFFF</color>
+    <color name="agent_result_fill">#992E2E2E</color>
+    <color name="agent_ripple">#24FFFFFF</color>
+    <color name="agent_grouped_canvas">#161616</color>
+    <color name="agent_grouped_card">#2E2E2E</color>
+    <color name="agent_selection">#3B5CF6</color>
+    <color name="agent_focus">#7698FD</color>
+    <!-- Legacy names still referenced. -->
+    <color name="agent_top_bar">@color/agent_background</color>
+    <color name="agent_input">@color/agent_floating</color>
+    <color name="agent_assistant_bubble">@color/agent_background</color>
+</resources>

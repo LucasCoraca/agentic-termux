@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Assistant reply: plain prose, no bubble, 16dp side insets. Reasoning is a "Thinking" row. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginTop="8dp"
+    android:layout_marginBottom="8dp"
+    android:orientation="vertical"
+    android:paddingStart="16dp"
+    android:paddingEnd="16dp">
+
+    <LinearLayout
+        android:id="@+id/agent_thinking_block"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="8dp"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/agent_thinking_header"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/agent_bg_row"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:minHeight="32dp"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_oc_thinking"
+                android:tint="@color/agent_text_tertiary" />
+
+            <TextView
+                android:id="@+id/agent_thinking_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:text="@string/agent_thought"
+                android:textColor="@color/agent_text_secondary"
+                android:textSize="14sp" />
+
+            <ImageView
+                android:id="@+id/agent_thinking_chevron"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:layout_marginStart="4dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_oc_chevron"
+                android:tint="@color/agent_text_tertiary" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/agent_thinking_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:background="@drawable/agent_bg_tool_body"
+            android:lineSpacingExtra="5sp"
+            android:padding="12dp"
+            android:textColor="@color/agent_text_secondary"
+            android:textIsSelectable="true"
+            android:textSize="14sp"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/agent_message_text"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:lineSpacingExtra="7sp"
+        android:textColor="@color/agent_body_text"
+        android:textColorLink="@color/agent_link"
+        android:textIsSelectable="true"
+        android:textSize="15sp" />
+
+    <!-- Message actions: read aloud (on-device TTS) and copy. -->
+    <LinearLayout
+        android:id="@+id/agent_message_actions"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="-6dp"
+        android:layout_marginTop="2dp"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <ImageButton
+            android:id="@+id/agent_message_speak"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:background="@drawable/agent_bg_icon_button"
+            android:contentDescription="@string/agent_speak"
+            android:padding="7dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_oc_speak"
+            android:tint="@color/agent_text_tertiary" />
+
+        <ImageButton
+            android:id="@+id/agent_message_copy"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:background="@drawable/agent_bg_icon_button"
+            android:contentDescription="@string/agent_copy"
+            android:padding="8dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_oc_copy"
+            android:tint="@color/agent_text_tertiary" />
+    </LinearLayout>
+</LinearLayout>

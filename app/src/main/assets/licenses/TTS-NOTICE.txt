@@ -1,0 +1,16 @@
+On-device text-to-speech components
+
+sherpa-onnx (https://github.com/k2-fsa/sherpa-onnx)
+  Apache License 2.0. Copyright (c) Xiaomi Corporation and contributors.
+  Includes ONNX Runtime (MIT License, Copyright (c) Microsoft Corporation).
+
+piper-phonemize (https://github.com/csukuangfj/piper-phonemize)
+  GNU General Public License v3.0. Bundles espeak-ng and its data files
+  (GNU General Public License v3.0 or later).
+
+Kokoro-82M voice model (https://huggingface.co/hexgrad/Kokoro-82M)
+  Apache License 2.0. Downloaded on demand from the sherpa-onnx releases;
+  not shipped inside the app.
+
+Apache Commons Compress (https://commons.apache.org/proper/commons-compress/)
+  Apache License 2.0.
