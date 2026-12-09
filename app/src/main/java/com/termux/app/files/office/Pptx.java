@@ -1,5 +1,7 @@
 package com.termux.app.files.office;
 
+import com.termux.agent.core.office.Ooxml;
+
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 

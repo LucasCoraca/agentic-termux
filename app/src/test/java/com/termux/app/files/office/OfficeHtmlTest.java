@@ -1,5 +1,6 @@
 package com.termux.app.files.office;
 
+import com.termux.agent.core.office.Ooxml;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -83,20 +84,20 @@ public class OfficeHtmlTest {
 
     @Test
     public void numbersAndDates() {
-        assertEquals("1234.5", Xlsx.plain(1234.5));
-        assertEquals("0.3", Xlsx.plain(0.1 + 0.2));
-        assertEquals("1000000000000", Xlsx.plain(1e12));
-        assertEquals("1900-01-01", Xlsx.date(2, 1, false));
-        assertEquals("2024-02-29 12:00", Xlsx.date(45351.5, 3, false));
-        assertEquals("1", Integer.toString(Xlsx.kind("14", null)));
-        assertEquals(1, Xlsx.kind("164", "dd/mm/yyyy"));
-        assertEquals(2, Xlsx.kind("165", "hh:mm"));
-        assertEquals(0, Xlsx.kind("166", "#,##0.00"));
-        assertEquals(0, Xlsx.kind("167", "\"days\" 0"));
-        assertEquals(4, Xlsx.kind("168", "0.0%"));
-        assertEquals("AA", Xlsx.column(27));
-        assertEquals(12, Xlsx.parseRef("B12")[0]);
-        assertEquals(2, Xlsx.parseRef("B12")[1]);
+        assertEquals("1234.5", com.termux.agent.core.office.SheetFormat.plain(1234.5));
+        assertEquals("0.3", com.termux.agent.core.office.SheetFormat.plain(0.1 + 0.2));
+        assertEquals("1000000000000", com.termux.agent.core.office.SheetFormat.plain(1e12));
+        assertEquals("1900-01-01", com.termux.agent.core.office.SheetFormat.date(2, 1, false));
+        assertEquals("2024-02-29 12:00", com.termux.agent.core.office.SheetFormat.date(45351.5, 3, false));
+        assertEquals("1", Integer.toString(com.termux.agent.core.office.SheetFormat.kind("14", null)));
+        assertEquals(1, com.termux.agent.core.office.SheetFormat.kind("164", "dd/mm/yyyy"));
+        assertEquals(2, com.termux.agent.core.office.SheetFormat.kind("165", "hh:mm"));
+        assertEquals(0, com.termux.agent.core.office.SheetFormat.kind("166", "#,##0.00"));
+        assertEquals(0, com.termux.agent.core.office.SheetFormat.kind("167", "\"days\" 0"));
+        assertEquals(4, com.termux.agent.core.office.SheetFormat.kind("168", "0.0%"));
+        assertEquals("AA", com.termux.agent.core.office.SheetFormat.column(27));
+        assertEquals(12, com.termux.agent.core.office.SheetFormat.parseRef("B12")[0]);
+        assertEquals(2, com.termux.agent.core.office.SheetFormat.parseRef("B12")[1]);
     }
 
     @Test

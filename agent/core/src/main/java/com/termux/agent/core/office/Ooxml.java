@@ -1,4 +1,4 @@
-package com.termux.app.files.office;
+package com.termux.agent.core.office;
 
 import org.w3c.dom.Attr;
 import org.w3c.dom.Document;
@@ -28,7 +28,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
  * An Office Open XML package (docx, xlsx, pptx): a zip of XML parts linked by relationships.
  * Plain Java (no Android classes) so it runs in unit tests.
  */
-final class Ooxml implements Closeable {
+public final class Ooxml implements Closeable {
 
     /** Largest part read (uncompressed), against zip bombs. */
     private static final long MAX_PART = 40L * 1024 * 1024;
@@ -39,7 +39,7 @@ final class Ooxml implements Closeable {
     private final Map<String, Map<String, String>> mRels = new HashMap<>();
     private long mImageBytes;
 
-    Ooxml(File file) throws IOException {
+    public Ooxml(File file) throws IOException {
         mZip = new ZipFile(file);
     }
 
@@ -48,11 +48,11 @@ final class Ooxml implements Closeable {
         mZip.close();
     }
 
-    boolean has(String path) {
+    public boolean has(String path) {
         return mZip.getEntry(path) != null;
     }
 
-    byte[] bytes(String path) throws IOException {
+    public byte[] bytes(String path) throws IOException {
         ZipEntry e = mZip.getEntry(path);
         if (e == null) {
             return null;
@@ -74,7 +74,7 @@ final class Ooxml implements Closeable {
     }
 
     /** A part parsed as XML, or null when it is missing. */
-    Document xml(String path) throws IOException {
+    public Document xml(String path) throws IOException {
         byte[] b = bytes(path);
         if (b == null) {
             return null;
@@ -99,7 +99,7 @@ final class Ooxml implements Closeable {
     }
 
     /** Relationships of a part: id to the target's path in the package (or URL when external). */
-    Map<String, String> rels(String part) throws IOException {
+    public Map<String, String> rels(String part) throws IOException {
         Map<String, String> cached = mRels.get(part);
         if (cached != null) {
             return cached;
@@ -122,7 +122,7 @@ final class Ooxml implements Closeable {
     }
 
     /** The first relationship target of a type ending in {@code typeSuffix}. */
-    String relOfType(String part, String typeSuffix) throws IOException {
+    public String relOfType(String part, String typeSuffix) throws IOException {
         for (Map.Entry<String, String> e : rels(part).entrySet()) {
             if (e.getKey().startsWith("type:") && e.getValue().endsWith(typeSuffix)) {
                 return rels(part).get(e.getKey().substring(5));
@@ -131,7 +131,7 @@ final class Ooxml implements Closeable {
         return null;
     }
 
-    static String resolve(String dir, String target) {
+    public static String resolve(String dir, String target) {
         String path = target.startsWith("/") ? target.substring(1) : (dir.isEmpty() ? target : dir + "/" + target);
         List<String> parts = new ArrayList<>();
         for (String p : path.split("/")) {
@@ -153,7 +153,7 @@ final class Ooxml implements Closeable {
     }
 
     /** An image part as a data: URL, or null (missing, not an image, or over the budget). */
-    String imageDataUrl(String path) throws IOException {
+    public String imageDataUrl(String path) throws IOException {
         if (path == null) {
             return null;
         }
@@ -179,7 +179,7 @@ final class Ooxml implements Closeable {
 
     // ---- DOM helpers -------------------------------------------------------------------------
 
-    static List<Element> children(Element e, String local) {
+    public static List<Element> children(Element e, String local) {
         List<Element> out = new ArrayList<>();
         if (e == null) {
             return out;
@@ -192,7 +192,7 @@ final class Ooxml implements Closeable {
         return out;
     }
 
-    static Element child(Element e, String local) {
+    public static Element child(Element e, String local) {
         if (e == null) {
             return null;
         }
@@ -205,7 +205,7 @@ final class Ooxml implements Closeable {
     }
 
     /** The element at a path of local names below {@code e}, e.g. path(sp, "spPr", "xfrm"). */
-    static Element path(Element e, String... locals) {
+    public static Element path(Element e, String... locals) {
         for (String l : locals) {
             e = child(e, l);
             if (e == null) {
@@ -215,7 +215,7 @@ final class Ooxml implements Closeable {
         return e;
     }
 
-    static List<Element> all(Element e, String local) {
+    public static List<Element> all(Element e, String local) {
         List<Element> out = new ArrayList<>();
         if (e == null) {
             return out;
@@ -228,7 +228,7 @@ final class Ooxml implements Closeable {
     }
 
     /** An attribute by local name, whatever its prefix (w:val, r:id, val). Empty when absent. */
-    static String attr(Element e, String local) {
+    public static String attr(Element e, String local) {
         if (e == null) {
             return "";
         }
@@ -244,7 +244,7 @@ final class Ooxml implements Closeable {
     }
 
     /** A relationship id (r:id), told apart from other "id" attributes by its namespace. */
-    static String relId(Element e) {
+    public static String relId(Element e) {
         if (e == null) {
             return "";
         }
@@ -259,7 +259,7 @@ final class Ooxml implements Closeable {
         return attr(e, "id");
     }
 
-    static long longAttr(Element e, String local, long fallback) {
+    public static long longAttr(Element e, String local, long fallback) {
         try {
             return Long.parseLong(attr(e, local));
         } catch (NumberFormatException ex) {
@@ -268,7 +268,7 @@ final class Ooxml implements Closeable {
     }
 
     /** Whether an on/off property (w:b, a b="1") is on. */
-    static boolean on(Element prop) {
+    public static boolean on(Element prop) {
         if (prop == null) {
             return false;
         }
@@ -276,7 +276,7 @@ final class Ooxml implements Closeable {
         return v.isEmpty() || v.equals("1") || v.equals("true") || v.equals("on");
     }
 
-    static String esc(String s) {
+    public static String esc(String s) {
         StringBuilder sb = new StringBuilder(s.length() + 16);
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
@@ -293,12 +293,12 @@ final class Ooxml implements Closeable {
     }
 
     /** A color attribute (RRGGBB) as CSS, or null when it is not a plain hex color. */
-    static String hexColor(String v) {
+    public static String hexColor(String v) {
         return v != null && v.matches("[0-9A-Fa-f]{6}") ? "#" + v : null;
     }
 
     /** Only http(s) and mailto links are kept. */
-    static String safeUrl(String url) {
+    public static String safeUrl(String url) {
         if (url == null) {
             return null;
         }
@@ -308,7 +308,7 @@ final class Ooxml implements Closeable {
 
     private static final char[] B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toCharArray();
 
-    static String base64(byte[] b) {
+    public static String base64(byte[] b) {
         StringBuilder sb = new StringBuilder((b.length + 2) / 3 * 4);
         for (int i = 0; i < b.length; i += 3) {
             int n = (b[i] & 0xff) << 16 | (i + 1 < b.length ? (b[i + 1] & 0xff) << 8 : 0) | (i + 2 < b.length ? b[i + 2] & 0xff : 0);

@@ -2,6 +2,7 @@ package com.termux.agent.core.tool;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.termux.agent.core.office.OfficeText;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -14,7 +15,7 @@ public final class ReadTool implements Tool {
     private final ToolSpec spec;
 
     public ReadTool() {
-        this.spec = new ToolSpec("read", "Read a text file from the agent working directory.", parameters());
+        this.spec = new ToolSpec("read", "Read a text file from the agent working directory. Word, Excel and PowerPoint files (.docx, .xlsx, .pptx) are returned as Markdown: a document's text and tables, every sheet as a table with cell references and formulas, every slide's text, tables and speaker notes.", parameters());
     }
 
     @Override
@@ -32,7 +33,24 @@ public final class ReadTool implements Tool {
         if (Files.isDirectory(target)) {
             return "Error: path is a directory: " + path;
         }
-        String content = new String(Files.readAllBytes(target), StandardCharsets.UTF_8);
+        String name = target.getFileName().toString();
+        int dot = name.lastIndexOf('.');
+        String extension = dot < 0 ? "" : name.substring(dot + 1);
+        String content;
+        if (OfficeText.supports(extension)) {
+            try {
+                content = OfficeText.extract(target.toFile(), extension);
+            } catch (Exception e) {
+                return "Error: could not read " + path + ": " + e.getMessage();
+            }
+        } else if (OfficeText.isOldFormat(extension)) {
+            String modern = extension.toLowerCase(java.util.Locale.ROOT).startsWith("x") ? "xlsx"
+                    : extension.toLowerCase(java.util.Locale.ROOT).startsWith("d") ? "docx" : "pptx";
+            return "Error: " + path + " is an old binary Office file (." + extension + "), which can't be read."
+                    + " Convert it first if LibreOffice is installed: soffice --headless --convert-to " + modern + " " + path;
+        } else {
+            content = new String(Files.readAllBytes(target), StandardCharsets.UTF_8);
+        }
         if (content.length() > MAX_CHARS) {
             return content.substring(0, MAX_CHARS) + "\n... [truncated]";
         }
