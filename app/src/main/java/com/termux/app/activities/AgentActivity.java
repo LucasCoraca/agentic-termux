@@ -2211,6 +2211,12 @@ public final class AgentActivity extends AppCompatActivity {
                 .usePlugin(io.noties.markwon.SoftBreakAddsNewLinePlugin.create())
                 .usePlugin(TablePlugin.create(this))
                 .usePlugin(new AbstractMarkwonPlugin() {
+                    @NonNull
+                    @Override
+                    public String processMarkdown(@NonNull String markdown) {
+                        return com.termux.app.AgentMarkdown.separateTables(markdown);
+                    }
+
                     @Override
                     public void configureConfiguration(@NonNull io.noties.markwon.MarkwonConfiguration.Builder builder) {
                         // Paths open in the file browser; other links as before.
