@@ -84,6 +84,7 @@ public final class FilesPanel extends LinearLayout {
     private static final Set<String> IMAGES = new HashSet<>(Arrays.asList(
             "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "ico"));
     private static final Set<String> MARKDOWN = new HashSet<>(Arrays.asList("md", "markdown", "mdx"));
+    private static final Set<String> OLD_OFFICE = new HashSet<>(Arrays.asList("doc", "xls", "ppt", "pps", "dot", "xlt", "pot"));
     private static final Set<String> WEB = new HashSet<>(Arrays.asList("html", "htm", "xhtml", "svg"));
 
     private final Host mHost;
@@ -111,6 +112,8 @@ public final class FilesPanel extends LinearLayout {
     private int mListGeneration;
     private int mGeneration;
     private PdfPages mPdf;
+    /** The page of a Word, Excel or PowerPoint preview. */
+    private android.webkit.WebView mWeb;
 
     public FilesPanel(Context context, Host host, Typeface mono) {
         super(context);
@@ -276,6 +279,7 @@ public final class FilesPanel extends LinearLayout {
     private void closePreviewQuietly() {
         mFile = null;
         mLine = 0;
+        releaseWeb();
         mPreview.removeAllViews();
         mPreview.setVisibility(GONE);
         closePdf();
@@ -440,6 +444,7 @@ public final class FilesPanel extends LinearLayout {
         }
         int generation = ++mGeneration;
         closePdf();
+        releaseWeb();
         mPreview.removeAllViews();
         mPreview.setVisibility(VISIBLE);
         mList.setVisibility(GONE);
@@ -457,6 +462,11 @@ public final class FilesPanel extends LinearLayout {
                 if (IMAGES.contains(ext)) {
                     Drawable image = loadImage(file);
                     show = image == null ? () -> showBinary(file) : () -> showImage(image);
+                } else if (com.termux.app.files.office.OfficeHtml.supports(ext)) {
+                    String html = com.termux.app.files.office.OfficeHtml.render(file, ext);
+                    show = () -> showHtml(html);
+                } else if (OLD_OFFICE.contains(ext)) {
+                    show = () -> showMessage(getContext().getString(R.string.agent_files_old_office));
                 } else if (ext.equals("pdf")) {
                     PdfPages pdf = PdfPages.open(file, Math.min(width, 1440));
                     show = () -> showPdf(pdf, generation);
@@ -684,6 +694,49 @@ public final class FilesPanel extends LinearLayout {
         t.setPadding(dp(24), dp(24), dp(24), dp(24));
         t.setText(message);
         mPreview.addView(t, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    // ---- Office ----------------------------------------------------------------------------
+
+    /**
+     * Shows a page made from a document. Its script only switches sheets and scales slides; the
+     * document's text is escaped. No files or network: images are inline, links open outside.
+     */
+    @android.annotation.SuppressLint("SetJavaScriptEnabled")
+    private void showHtml(String html) {
+        android.webkit.WebView web = new android.webkit.WebView(getContext());
+        // The page's own grey while the first WebView starts (it can take a few seconds).
+        web.setBackgroundColor(0xFFECECEC);
+        android.webkit.WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setBlockNetworkLoads(true);
+        s.setBuiltInZoomControls(true);
+        s.setDisplayZoomControls(false);
+        s.setSupportZoom(true);
+        web.setWebViewClient(new android.webkit.WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(android.webkit.WebView view, android.webkit.WebResourceRequest request) {
+                try {
+                    getContext().startActivity(new Intent(Intent.ACTION_VIEW, request.getUrl()));
+                } catch (ActivityNotFoundException ignored) {
+                    // Nothing opens it.
+                }
+                return true;
+            }
+        });
+        web.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
+        mWeb = web;
+        mPreview.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void releaseWeb() {
+        if (mWeb != null) {
+            mPreview.removeView(mWeb);
+            mWeb.destroy();
+            mWeb = null;
+        }
     }
 
     // ---- PDF -------------------------------------------------------------------------------

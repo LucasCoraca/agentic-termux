@@ -213,6 +213,7 @@
         <item quantity="other">%1$d pages</item>
     </plurals>
     <string name="agent_files_working_folder">Working folder · %1$s</string>
+    <string name="agent_files_old_office">This is an old Office format (.doc, .xls, .ppt), which can\'t be previewed. Open it in another app, or save it as .docx, .xlsx or .pptx.</string>
     <string name="agent_files_no_app">No app can open this file.</string>
     <string name="agent_files_mentioned">Added %1$s to the message</string>
     <string name="agent_files_read_failed">Can\'t read this file: %1$s</string>
