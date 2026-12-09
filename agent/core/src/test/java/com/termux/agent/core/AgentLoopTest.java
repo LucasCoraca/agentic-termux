@@ -127,20 +127,49 @@ class AgentLoopTest {
     }
 
     @Test
-    void repeatedToolCallIsBlocked() {
-        AgentConfig cfg = AgentConfig.builder().maxSteps(2).maxRepeatedToolCalls(2).build();
-        FakeLlmClient llm = new FakeLlmClient()
-                .enqueue(toolResponse("call1", "shell", "{\"command\":\"echo same\"}"))
-                .enqueue(toolResponse("call2", "shell", "{\"command\":\"echo same\"}"));
+    void repeatedToolCallIsWarnedThenBlockedThenStopped() {
+        AgentConfig cfg = AgentConfig.builder().maxSteps(10).maxRepeatedToolCalls(3).build();
+        FakeLlmClient llm = new FakeLlmClient();
+        for (int i = 1; i <= 7; i++) {
+            llm.enqueue(toolResponse("call" + i, "shell", "{\"command\":\"echo same\"}"));
+        }
         FakeCommandRunner runner = new FakeCommandRunner()
                 .defaultResult(new CommandResult(0, "same\n", "", false));
         AgentEngine engine = new AgentEngine(cfg, llm, registryWithShell(), runner, null);
 
-        engine.run("repeat", null);
+        String result = engine.run("repeat", null);
 
         List<Message> messages = engine.session().messages();
+        // user, then (assistant, tool) pairs: tool results at 2, 4, 6, 8, 10, 12.
         assertTrue(messages.get(2).content().contains("exit_code: 0"));
-        assertTrue(messages.get(4).content().startsWith("Blocked"));
+        assertTrue(!messages.get(4).content().contains("[Loop detected]"));
+        assertTrue(messages.get(6).content().contains("[Loop detected]"));
+        assertTrue(messages.get(8).content().startsWith("Not executed: [Loop detected]"));
+        assertTrue(messages.get(10).content().startsWith("Not executed: [Loop detected]"));
+        assertTrue(messages.get(12).content().startsWith("Not executed: the run was stopped"));
+        assertEquals(AgentEngine.LOOP_STOPPED, result);
+        assertEquals(3, runner.commands().size());
+    }
+
+    @Test
+    void pollingWithChangingOutputIsNotALoop() {
+        AgentConfig cfg = AgentConfig.builder().maxSteps(6).maxRepeatedToolCalls(3).build();
+        FakeLlmClient llm = new FakeLlmClient();
+        for (int i = 1; i <= 5; i++) {
+            llm.enqueue(toolResponse("call" + i, "shell", "{\"command\":\"cat progress\"}"));
+        }
+        llm.enqueue(new LlmResponse("done", Collections.emptyList(), "stop", 1, 1));
+        FakeCommandRunner runner = new FakeCommandRunner();
+        for (int i = 1; i <= 5; i++) {
+            runner.enqueue(new CommandResult(0, (i * 20) + "%\n", "", false));
+        }
+        AgentEngine engine = new AgentEngine(cfg, llm, registryWithShell(), runner, null);
+
+        assertEquals("done", engine.run("poll", null));
+        for (Message m : engine.session().messages()) {
+            assertTrue(m.content() == null || !m.content().contains("Loop detected"));
+        }
+        assertEquals(5, runner.commands().size());
     }
 
     @Test

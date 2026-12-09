@@ -13,7 +13,6 @@ import com.termux.agent.core.llm.LlmStreamListener;
 import com.termux.agent.core.message.Message;
 import com.termux.agent.core.message.ToolCall;
 import com.termux.agent.core.permission.AlwaysAllowPermission;
-import com.termux.agent.core.permission.DoomLoopGuard;
 import com.termux.agent.core.permission.PermissionDecision;
 import com.termux.agent.core.permission.ToolPermission;
 import com.termux.agent.core.session.Session;
@@ -30,6 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class AgentEngine {
 
     private static final String EMPTY_RESPONSE_PLACEHOLDER = "(the model returned an empty response)";
+    static final String LOOP_STOPPED = "Stopped: the model kept repeating the same tool calls after being told it was in a loop.";
 
     private final AgentConfig config;
     private final LlmClient llmClient;
@@ -88,7 +88,7 @@ public final class AgentEngine {
         autoCompactFailed = false;
         session.add(images == null || images.isEmpty() ? Message.user(userPrompt) : Message.user(userPrompt, images));
         safeListener.onUserMessage(userPrompt);
-        DoomLoopGuard guard = new DoomLoopGuard(config.maxRepeatedToolCalls());
+        LoopDetector loops = new LoopDetector(config.maxRepeatedToolCalls());
         String finalContent = "";
         int maxSteps = config.maxSteps();
         for (int step = 1; maxSteps <= 0 || step <= maxSteps; step++) {
@@ -162,12 +162,28 @@ public final class AgentEngine {
                 safeListener.onComplete(finalContent);
                 return finalContent;
             }
-            for (ToolCall call : response.toolCalls()) {
+            List<ToolCall> calls = response.toolCalls();
+            for (int i = 0; i < calls.size(); i++) {
+                ToolCall call = calls.get(i);
                 if (cancelled.get()) {
                     return stopCancelled(safeListener);
                 }
                 safeListener.onToolCallArgsComplete(call.id(), call.name(), call.arguments());
-                String result = executeTool(call, guard, safeListener);
+                String key = LoopDetector.key(call.name(), call.arguments());
+                LoopDetector.Verdict verdict = loops.check(key);
+                if (verdict == LoopDetector.Verdict.STOP) {
+                    return stopLooping(calls, i, safeListener);
+                }
+                String result;
+                if (verdict == LoopDetector.Verdict.BLOCK) {
+                    result = loops.blockedMessage();
+                } else {
+                    result = executeTool(call, safeListener);
+                    String warning = loops.record(key, call.name(), result);
+                    if (warning != null) {
+                        result += warning;
+                    }
+                }
                 session.add(Message.toolResult(call.id(), result));
                 safeListener.onToolResult(call.id(), call.name(), result);
             }
@@ -333,16 +349,29 @@ public final class AgentEngine {
         return stopped;
     }
 
-    private String executeTool(ToolCall call, DoomLoopGuard guard, AgentListener listener) {
+    /**
+     * Ends a run whose model kept making calls that were blocked as a loop. Every remaining tool
+     * call still gets a result, since the API rejects tool calls without one on the next request.
+     */
+    private String stopLooping(List<ToolCall> calls, int from, AgentListener listener) {
+        String skipped = "Not executed: the run was stopped because the same calls kept repeating.";
+        for (int i = from; i < calls.size(); i++) {
+            ToolCall call = calls.get(i);
+            session.add(Message.toolResult(call.id(), skipped));
+            listener.onToolResult(call.id(), call.name(), skipped);
+        }
+        String stopped = LOOP_STOPPED;
+        session.add(Message.assistant(stopped, null));
+        listener.onComplete(stopped);
+        return stopped;
+    }
+
+    private String executeTool(ToolCall call, AgentListener listener) {
         JsonObject args;
         try {
             args = JsonParser.parseString(call.arguments()).getAsJsonObject();
         } catch (Exception e) {
             return "Error: invalid tool arguments: " + e.getMessage();
-        }
-        String signature = call.name() + ":" + args.toString();
-        if (guard.isLoop(signature)) {
-            return "Blocked: repeated identical tool call";
         }
         PermissionDecision decision = permission.check(call, args);
         if (!decision.allowed()) {
