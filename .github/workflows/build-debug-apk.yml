@@ -16,7 +16,7 @@ jobs:
       TERMUX_SPLIT_APKS_FOR_DEBUG_BUILDS: 0
       TERMUX_APK_VERSION_TAG: agentic
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-java@v4
         with:
