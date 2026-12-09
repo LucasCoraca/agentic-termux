@@ -37,14 +37,17 @@ public final class BrowserTool implements Tool {
                         + "- click {ref} (an [n] from the last snapshot), or {x, y} in screenshot pixels.\n"
                         + "- type {ref, text, clear?, submit?}: type into a field (submit presses Enter); "
                         + "for a select, text is the option to pick.\n"
+                        + "- upload {ref, paths}: choose files (paths in the working directory) in a file input.\n"
                         + "- press {key}: Enter, Tab, Escape, Backspace, ArrowDown, ArrowUp, Space...\n"
                         + "- scroll {direction: down|up|top|bottom} or {ref}.\n"
                         + "- screenshot: see the page as an image (needs a model with image input).\n"
                         + "- back, forward, reload.\n"
                         + "- resize {device: phone|tablet|desktop|default} or {width, height} in CSS pixels: "
-                        + "change the window size to test responsive layouts.\n"
+                        + "change the window size to test responsive layouts (desktop also uses a desktop user agent; "
+                        + "set user_agent to override).\n"
                         + "- eval {script}: run JavaScript in the page and return its value (Promises are awaited).\n"
-                        + "- console: the page's console messages and JavaScript errors.\n"
+                        + "- console {all?}: the current page's console messages, JavaScript errors, failed requests "
+                        + "and downloads (all: earlier pages too). Downloads are saved in ~/Downloads.\n"
                         + "- wait {seconds} or {text}: wait, or wait until the text appears.\n"
                         + "Actions that change the page return a fresh snapshot; [n] numbers change with each snapshot.",
                 parameters());
@@ -112,14 +115,17 @@ public final class BrowserTool implements Tool {
             case "js":
                 return evaluate(string(args, "script", ""), abort);
             case "console": {
-                String lines = mBrowser.takeConsole(true, false);
-                return lines.isEmpty() ? "The console is empty." : clip(lines);
+                boolean all = bool(args, "all", false);
+                String lines = mBrowser.consoleLog(all);
+                return lines.trim().isEmpty() ? "Nothing logged" + (all ? "." : " on this page.") : clipTail(lines);
             }
+            case "upload":
+                return upload(args, context, abort);
             case "wait":
                 return waitFor(args, abort);
             default:
                 return "Error: unknown action \"" + action + "\". Use open, snapshot, click, type, press, scroll, "
-                        + "screenshot, back, forward, reload, resize, eval, console or wait.";
+                        + "upload, screenshot, back, forward, reload, resize, eval, console or wait.";
         }
     }
 
@@ -148,9 +154,9 @@ public final class BrowserTool implements Tool {
                 sb.append("\n… (cut here; scroll, or use eval to read a part of the page)");
             }
         }
-        String errors = mBrowser.takeConsole(false, true);
-        if (!errors.isEmpty()) {
-            sb.append("\n\nConsole errors:\n").append(errors.trim());
+        String events = mBrowser.takeNotable();
+        if (!events.isEmpty()) {
+            sb.append("\n\nNew errors and events:\n").append(events.trim());
         }
         return clip(sb.toString());
     }
@@ -262,11 +268,119 @@ public final class BrowserTool implements Tool {
             width = Math.max(240, Math.min(1920, width));
             height = Math.max(240, Math.min(1600, height));
         }
+        String ua = string(args, "user_agent", "").toLowerCase(Locale.ROOT).trim();
+        boolean desktop = ua.isEmpty() ? device.equals("desktop") || device.equals("laptop") : ua.equals("desktop");
         mBrowser.action(width > 0 ? "resize to " + width + "×" + height : "resize to fit the screen");
         mBrowser.setViewportCss(width, height);
+        boolean reloaded = mBrowser.setDesktop(desktop);
         Thread.sleep(600); // relayout, resize handlers
+        if (reloaded) {
+            mBrowser.waitForLoad(LOAD_TIMEOUT_MS, abort);
+        }
         settle(abort);
-        return "The window is now " + mBrowser.viewportCss() + " CSS px.\n\n" + snapshot();
+        return "The window is now " + mBrowser.viewportCss() + " CSS px, with a " + (desktop ? "desktop" : "mobile")
+                + " user agent" + (reloaded ? " (the page was reloaded for it)" : "") + ".\n\n" + snapshot();
+    }
+
+    /**
+     * Picks files in a file input: the files wait for the next file chooser the page opens, then
+     * the input is clicked (a real tap when on screen). Paths must be in the working directory.
+     */
+    private String upload(JsonObject args, ToolContext context, BooleanSupplier abort) throws Exception {
+        int ref = integer(args, "ref", 0);
+        if (ref <= 0) {
+            return "Error: upload needs ref (a file input from the snapshot)";
+        }
+        java.util.List<String> list = new java.util.ArrayList<>();
+        if (args.has("paths") && args.get("paths").isJsonArray()) {
+            for (JsonElement e : args.getAsJsonArray("paths")) list.add(e.getAsString());
+        } else if (args.has("paths") || args.has("path")) {
+            list.add(string(args, args.has("paths") ? "paths" : "path", ""));
+        }
+        if (list.isEmpty()) {
+            return "Error: upload needs paths";
+        }
+        if (!"true".equals(mBrowser.eval(BrowserScripts.isFileInput(ref), SCRIPT_TIMEOUT_MS))) {
+            return "Error: [" + ref + "] is not a file input. Take a new snapshot.";
+        }
+        android.net.Uri[] uris = new android.net.Uri[list.size()];
+        for (int i = 0; i < uris.length; i++) {
+            java.nio.file.Path path = com.termux.agent.core.tool.PathGuard.resolve(context.workingDir(), context.extraDirs(), list.get(i));
+            if (!java.nio.file.Files.isRegularFile(path)) {
+                return "Error: not a file: " + list.get(i);
+            }
+            uris[i] = android.net.Uri.fromFile(path.toFile());
+        }
+        mBrowser.action("upload into [" + ref + "]");
+        mBrowser.setPendingUploads(uris);
+        // A real tap counts as a user gesture; a script click may be refused off screen.
+        boolean tapped = false;
+        if (mBrowser.live()) {
+            JsonElement at = parse(mBrowser.eval(BrowserScripts.locate(ref), SCRIPT_TIMEOUT_MS));
+            if (at != null && at.isJsonObject()) {
+                Thread.sleep(150);
+                JsonObject o = at.getAsJsonObject();
+                float scale = mBrowser.cssScale(num(o, "w"));
+                mBrowser.tap((float) (dbl(o, "x") * scale), (float) (dbl(o, "y") * scale));
+                tapped = true;
+            }
+        }
+        if (!tapped || !waitConsumed(1500, abort)) {
+            mBrowser.eval(BrowserScripts.clickRef(ref), SCRIPT_TIMEOUT_MS);
+        }
+        boolean consumed = waitConsumed(tapped ? 1500 : 1000, abort);
+        mBrowser.takeUploadConsumed();
+        if (!consumed) {
+            // Off screen a script click cannot open a chooser: hand the input the bytes instead.
+            String error = setFiles(ref, uris);
+            if (error != null) {
+                return error;
+            }
+        }
+        settle(abort);
+        String names = text(mBrowser.eval(BrowserScripts.fileNames(ref), SCRIPT_TIMEOUT_MS));
+        return "Chose " + (names.isEmpty() ? uris.length + " file(s)" : names) + " in [" + ref + "].\n\n" + snapshot();
+    }
+
+    /** Maximum total size put into a file input directly. */
+    private static final long DIRECT_UPLOAD_MAX = 25L * 1024 * 1024;
+
+    /** Sets the files of input {@code ref} through the page; returns an error or null. */
+    private String setFiles(int ref, android.net.Uri[] uris) throws Exception {
+        JsonArray list = new JsonArray();
+        long total = 0;
+        for (android.net.Uri uri : uris) {
+            java.io.File f = new java.io.File(uri.getPath());
+            total += f.length();
+            if (total > DIRECT_UPLOAD_MAX) {
+                return "Error: files over " + (DIRECT_UPLOAD_MAX >> 20) + " MB can only be uploaded while the browser is on screen.";
+            }
+            JsonObject o = new JsonObject();
+            o.addProperty("name", f.getName());
+            String ext = android.webkit.MimeTypeMap.getFileExtensionFromUrl(android.net.Uri.encode(f.getName()));
+            String type = ext == null ? null : android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.toLowerCase(Locale.ROOT));
+            o.addProperty("type", type == null ? "application/octet-stream" : type);
+            o.addProperty("b64", android.util.Base64.encodeToString(java.nio.file.Files.readAllBytes(f.toPath()), android.util.Base64.NO_WRAP));
+            list.add(o);
+        }
+        String result = text(mBrowser.eval(BrowserScripts.setFiles(ref, list.toString()), 30000));
+        return result.startsWith("Error") ? result : null;
+    }
+
+    private boolean waitConsumed(long ms, BooleanSupplier abort) throws InterruptedException {
+        long end = System.currentTimeMillis() + ms;
+        while (System.currentTimeMillis() < end && (abort == null || !abort.getAsBoolean())) {
+            if (mBrowser.uploadConsumed()) {
+                return true;
+            }
+            Thread.sleep(100);
+        }
+        return mBrowser.uploadConsumed();
+    }
+
+    /** Keeps the newest lines of a long log. */
+    private static String clipTail(String s) {
+        return s.length() <= RESULT_CHARS ? s : "… [older lines cut]\n" + s.substring(s.length() - RESULT_CHARS);
     }
 
     private String evaluate(String script, BooleanSupplier abort) throws Exception {
@@ -297,8 +411,8 @@ public final class BrowserTool implements Tool {
         } else {
             out = raw;
         }
-        String errors = mBrowser.takeConsole(false, true);
-        return clip(out + (errors.isEmpty() ? "" : "\n\nConsole errors:\n" + errors.trim()));
+        String events = mBrowser.takeNotable();
+        return clip(out + (events.isEmpty() ? "" : "\n\nNew errors and events:\n" + events.trim()));
     }
 
     private String waitFor(JsonObject args, BooleanSupplier abort) throws Exception {
@@ -416,7 +530,7 @@ public final class BrowserTool implements Tool {
         JsonObject action = prop("string", "What to do.");
         JsonArray actions = new JsonArray();
         for (String a : new String[]{"open", "snapshot", "click", "type", "press", "scroll", "screenshot",
-                "back", "forward", "reload", "resize", "eval", "console", "wait"}) {
+                "back", "forward", "reload", "resize", "upload", "eval", "console", "wait"}) {
             actions.add(a);
         }
         action.add("enum", actions);
@@ -445,6 +559,20 @@ public final class BrowserTool implements Tool {
         p.add("device", device);
         p.add("width", prop("integer", "resize: window width in CSS pixels."));
         p.add("height", prop("integer", "resize: window height in CSS pixels."));
+        JsonObject userAgent = prop("string", "resize: the user agent sites see (default: desktop for the desktop preset, mobile otherwise).");
+        JsonArray uas = new JsonArray();
+        uas.add("mobile");
+        uas.add("desktop");
+        userAgent.add("enum", uas);
+        p.add("user_agent", userAgent);
+        JsonObject paths = new JsonObject();
+        paths.addProperty("type", "array");
+        paths.addProperty("description", "upload: files to choose, relative to the working directory.");
+        JsonObject item = new JsonObject();
+        item.addProperty("type", "string");
+        paths.add("items", item);
+        p.add("paths", paths);
+        p.add("all", prop("boolean", "console: include earlier pages (default: only the current page)."));
         p.add("script", prop("string", "eval: JavaScript to run in the page; the value of the last expression is returned."));
         p.add("seconds", prop("number", "wait: how long (max 30)."));
         schema.add("properties", p);

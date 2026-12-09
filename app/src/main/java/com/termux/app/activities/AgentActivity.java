@@ -132,6 +132,7 @@ public final class AgentActivity extends AppCompatActivity {
     private static final int REQUEST_ATTACH_PHOTOS = 4102;
     private static final int REQUEST_ATTACH_CAMERA = 4103;
     private static final int REQUEST_ATTACH_FILES = 4104;
+    private static final int REQUEST_BROWSER_FILES = 4105;
     private static final String STATE_CAMERA_FILE = "agent_camera_file";
     private static final String FILE_AUTHORITY = "com.termux.agent.files";
     /** Thumbnails and vision checks: kept off mBackground, which can wait minutes on a model load. */
@@ -397,6 +398,24 @@ public final class AgentActivity extends AppCompatActivity {
     private com.termux.app.browser.AgentBrowser.Mode mBrowserShown = com.termux.app.browser.AgentBrowser.Mode.HIDDEN;
     private boolean mStarted;
     private final com.termux.app.browser.AgentBrowser.Listener mBrowserListener = this::syncBrowser;
+    /** The page's file input waiting for the system picker the user opened. */
+    private android.webkit.ValueCallback<android.net.Uri[]> mBrowserFileCallback;
+    private final com.termux.app.browser.AgentBrowser.FileChooser mBrowserFileChooser = (callback, params) -> {
+        if (mBrowserFileCallback != null) {
+            mBrowserFileCallback.onReceiveValue(null);
+        }
+        mBrowserFileCallback = callback;
+        try {
+            Intent intent = params.createIntent();
+            if (params.getMode() == android.webkit.WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
+                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            }
+            startActivityForResult(intent, REQUEST_BROWSER_FILES);
+        } catch (RuntimeException e) {
+            mBrowserFileCallback = null;
+            callback.onReceiveValue(null);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -509,6 +528,7 @@ public final class AgentActivity extends AppCompatActivity {
         AgentService.setUiVisible(this, true);
         mStarted = true;
         com.termux.app.browser.AgentBrowser.get(this).addListener(mBrowserListener);
+        com.termux.app.browser.AgentBrowser.get(this).setFileChooser(mBrowserFileChooser);
         syncBrowser();
         mTts.addListener(mTtsListener);
         mStt.addListener(mSttListener);
@@ -527,6 +547,7 @@ public final class AgentActivity extends AppCompatActivity {
         AgentService.setUiVisible(this, false);
         mStarted = false;
         com.termux.app.browser.AgentBrowser.get(this).removeListener(mBrowserListener);
+        com.termux.app.browser.AgentBrowser.get(this).clearFileChooser(mBrowserFileChooser);
         // The page keeps running off screen while the app is away.
         syncBrowser();
         mTts.removeListener(mTtsListener);
@@ -2356,6 +2377,26 @@ public final class AgentActivity extends AppCompatActivity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, android.content.Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_BROWSER_FILES) {
+            android.webkit.ValueCallback<android.net.Uri[]> callback = mBrowserFileCallback;
+            mBrowserFileCallback = null;
+            if (callback == null) {
+                return;
+            }
+            android.net.Uri[] result = null;
+            if (resultCode == RESULT_OK && data != null) {
+                if (data.getClipData() != null && data.getClipData().getItemCount() > 0) {
+                    result = new android.net.Uri[data.getClipData().getItemCount()];
+                    for (int i = 0; i < result.length; i++) {
+                        result[i] = data.getClipData().getItemAt(i).getUri();
+                    }
+                } else {
+                    result = android.webkit.WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+                }
+            }
+            callback.onReceiveValue(result);
+            return;
+        }
         if (requestCode == REQUEST_ATTACH_CAMERA) {
             java.io.File file = mCameraFile;
             mCameraFile = null;

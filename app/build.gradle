@@ -28,6 +28,8 @@ android {
         implementation "androidx.drawerlayout:drawerlayout:1.2.0"
         implementation "androidx.window:window:1.1.0"
         implementation "androidx.window:window-java:1.1.0"
+        // Document-start scripts for the agent browser (console capture before page scripts run).
+        implementation "androidx.webkit:webkit:1.11.0"
         // On-device text-to-speech (Kokoro via sherpa-onnx, Apache-2.0). Kotlin API, used from Java.
         implementation files("libs/sherpa-onnx-static-link-onnxruntime-2.0.3.aar")
         // espeak-ng text-to-phoneme frontend for non-Chinese languages (GPL-3.0, like Termux).

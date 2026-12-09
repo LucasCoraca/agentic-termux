@@ -61,8 +61,43 @@ public final class AgentBrowser {
     private final Context mContext;
     private final Handler mMain = new Handler(Looper.getMainLooper());
     private final List<Listener> mListeners = new CopyOnWriteArrayList<>();
-    private final ArrayDeque<String> mConsole = new ArrayDeque<>();
-    private int mConsoleUnread;
+    /** Console, network, download and upload lines, newest last, with the page they belong to. */
+    private final ArrayDeque<LogEntry> mConsole = new ArrayDeque<>();
+    private long mLogSeq;
+    /** The newest line already reported with a snapshot. */
+    private long mLogReported;
+    /** Counts main-frame navigations; lines of older pages are left out by default. */
+    private int mPageNumber;
+    /** Hosts whose self-signed certificate was accepted (localhost only). */
+    private final java.util.Set<String> mTrustedHosts = new java.util.HashSet<>();
+    /** Files the agent chose for the next file chooser the page opens. */
+    private volatile Uri[] mPendingUploads;
+    private volatile boolean mUploadConsumed;
+    /** Shows the system file picker for the user; set while the agent screen is visible. */
+    private volatile FileChooser mFileChooser;
+    private final java.util.concurrent.ExecutorService mDownloads = java.util.concurrent.Executors.newSingleThreadExecutor();
+    /** One-time keys for blob: downloads handed back by the page's JavaScript. */
+    private final java.util.Set<String> mBlobTokens = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    private volatile boolean mDesktop;
+
+    private static final class LogEntry {
+        final long seq;
+        final int page;
+        final String line;
+        final boolean notable;
+
+        LogEntry(long seq, int page, String line, boolean notable) {
+            this.seq = seq;
+            this.page = page;
+            this.line = line;
+            this.notable = notable;
+        }
+    }
+
+    /** Shows the system file picker; the activity sets one. */
+    public interface FileChooser {
+        void show(android.webkit.ValueCallback<Uri[]> callback, WebChromeClient.FileChooserParams params);
+    }
     /** Page size in pixels; the agent can change it ({@link #setViewportCss}). */
     private volatile int mViewportWidth;
     private volatile int mViewportHeight;
@@ -307,6 +342,17 @@ public final class AgentBrowser {
         s.setSupportMultipleWindows(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         w.setBackgroundColor(Color.WHITE);
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            try {
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(w, BrowserScripts.CONSOLE_HOOK,
+                        java.util.Collections.singleton("*"));
+            } catch (RuntimeException ignored) {
+                // Console objects then arrive as the page formats them.
+            }
+        }
+        w.addJavascriptInterface(new Bridge(), "AgentBrowserBridge");
+        w.setDownloadListener((url, userAgent, contentDisposition, mimeType, length) ->
+                download(url, userAgent, contentDisposition, mimeType));
         w.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -318,6 +364,10 @@ public final class AgentBrowser {
 
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                synchronized (mConsole) {
+                    mPageNumber++;
+                }
+                log("── page: " + url + " ──", false);
                 mLoading = true;
                 mLoadError = null;
                 mUrl = url;
@@ -337,16 +387,77 @@ public final class AgentBrowser {
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request.isForMainFrame()) {
                     mLoadError = error.getDescription() + " (" + error.getErrorCode() + ")";
+                } else {
+                    log("[network] failed " + request.getMethod() + " " + request.getUrl() + ": " + error.getDescription(), true);
+                }
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, android.webkit.WebResourceResponse response) {
+                String url = request.getUrl().toString();
+                if (url.endsWith("/favicon.ico")) {
+                    return; // browsers ask for it on every site; its absence is noise
+                }
+                String reason = response.getReasonPhrase();
+                log("[network] " + response.getStatusCode() + (reason == null || reason.isEmpty() ? "" : " " + reason)
+                        + " " + request.getMethod() + " " + url + (request.isForMainFrame() ? " (the page)" : ""), true);
+            }
+
+            @Override
+            public void onReceivedSslError(WebView view, android.webkit.SslErrorHandler handler, android.net.http.SslError error) {
+                String host = Uri.parse(error.getUrl()).getHost();
+                if (isLocalHost(host)) {
+                    // Dev servers on this device often use self-signed certificates.
+                    synchronized (mTrustedHosts) {
+                        if (mTrustedHosts.add(host)) {
+                            log("[network] accepted the self-signed certificate of " + host + " (allowed for localhost only)", false);
+                        }
+                    }
+                    handler.proceed();
+                    return;
+                }
+                handler.cancel();
+                log("[network] certificate error for " + error.getUrl() + " (" + sslReason(error) + "); not loaded", true);
+                if (error.getUrl() != null && error.getUrl().equals(mUrl)) {
+                    mLoadError = "certificate error: " + sslReason(error);
                 }
             }
         });
         w.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onConsoleMessage(ConsoleMessage m) {
-                String level = m.messageLevel().name().toLowerCase(java.util.Locale.ROOT);
+                String level = m.messageLevel() == ConsoleMessage.MessageLevel.TIP ? "info"
+                        : m.messageLevel() == ConsoleMessage.MessageLevel.WARNING ? "warn"
+                        : m.messageLevel().name().toLowerCase(java.util.Locale.ROOT);
+                String message = m.message() == null ? "" : m.message();
+                if (message.startsWith("\u2063")) {
+                    // Formatted by CONSOLE_HOOK, which added the caller's location.
+                    log("[" + level + "] " + message.substring(1), "error".equals(level));
+                    return true;
+                }
                 String source = m.sourceId() == null ? "" : Uri.parse(m.sourceId()).getLastPathSegment();
-                console("[" + level + "] " + m.message()
-                        + (source == null || source.isEmpty() ? "" : " (" + source + ":" + m.lineNumber() + ")"));
+                log("[" + level + "] " + message
+                        + (source == null || source.isEmpty() ? "" : " (" + source + ":" + m.lineNumber() + ")"), "error".equals(level));
+                return true;
+            }
+
+            @Override
+            public boolean onShowFileChooser(WebView view, android.webkit.ValueCallback<Uri[]> callback, FileChooserParams params) {
+                Uri[] pending = mPendingUploads;
+                if (pending != null) {
+                    // The agent's upload action: answer with its files.
+                    mPendingUploads = null;
+                    mUploadConsumed = true;
+                    callback.onReceiveValue(pending);
+                    return true;
+                }
+                FileChooser chooser = mFileChooser;
+                if (chooser != null && mHost != null) {
+                    chooser.show(callback, params);
+                    return true;
+                }
+                log("[upload] the page asked for a file; the agent can give one with the upload action", true);
+                callback.onReceiveValue(null);
                 return true;
             }
 
@@ -365,21 +476,21 @@ public final class AgentBrowser {
             // No dialogs from a background WebView: record them and answer for the page.
             @Override
             public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
-                console("[alert] " + message);
+                log("[alert] " + message, true);
                 result.confirm();
                 return true;
             }
 
             @Override
             public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
-                console("[confirm] " + message + " (answered OK)");
+                log("[confirm] " + message + " (answered OK)", true);
                 result.confirm();
                 return true;
             }
 
             @Override
             public boolean onJsPrompt(WebView view, String url, String message, String defaultValue, JsPromptResult result) {
-                console("[prompt] " + message + " (answered with the default)");
+                log("[prompt] " + message + " (answered with the default)", true);
                 result.confirm(defaultValue == null ? "" : defaultValue);
                 return true;
             }
@@ -389,35 +500,224 @@ public final class AgentBrowser {
         return w;
     }
 
-    private void console(String line) {
+    private void log(String line, boolean notable) {
         synchronized (mConsole) {
-            mConsole.addLast(line);
-            mConsoleUnread++;
+            mConsole.addLast(new LogEntry(++mLogSeq, mPageNumber, line, notable));
             while (mConsole.size() > CONSOLE_MAX) {
                 mConsole.removeFirst();
             }
         }
     }
 
-    /** Console lines since the last call ({@code all}: the whole buffer), marking them read. */
-    String takeConsole(boolean all, boolean errorsOnly) {
+    /**
+     * The log of the current page, or of every page kept ({@code all}). Lines are console
+     * messages, failed requests, downloads and dialogs.
+     */
+    String consoleLog(boolean all) {
         StringBuilder sb = new StringBuilder();
         synchronized (mConsole) {
-            int skip = all ? 0 : Math.max(0, mConsole.size() - mConsoleUnread);
-            int i = 0;
-            for (String line : mConsole) {
-                if (i++ < skip) {
-                    continue;
+            for (LogEntry e : mConsole) {
+                if (all || e.page == mPageNumber) {
+                    sb.append(e.line).append('\n');
                 }
-                if (errorsOnly && !(line.startsWith("[error]") || line.startsWith("[alert]")
-                        || line.startsWith("[confirm]") || line.startsWith("[prompt]"))) {
-                    continue;
-                }
-                sb.append(line).append('\n');
             }
-            mConsoleUnread = 0;
+            mLogReported = mLogSeq;
         }
         return sb.toString();
+    }
+
+    /** Errors, failed requests, downloads and dialogs not reported yet; marks them reported. */
+    String takeNotable() {
+        StringBuilder sb = new StringBuilder();
+        synchronized (mConsole) {
+            for (LogEntry e : mConsole) {
+                if (e.seq > mLogReported && e.notable) {
+                    sb.append(e.line).append('\n');
+                }
+            }
+            mLogReported = mLogSeq;
+        }
+        return sb.toString();
+    }
+
+    static boolean isLocalHost(String host) {
+        return host != null && (host.equals("localhost") || host.equals("127.0.0.1") || host.equals("::1")
+                || host.equals("[::1]") || host.equals("0.0.0.0") || host.endsWith(".localhost"));
+    }
+
+    private static String sslReason(android.net.http.SslError error) {
+        switch (error.getPrimaryError()) {
+            case android.net.http.SslError.SSL_UNTRUSTED: return "untrusted certificate";
+            case android.net.http.SslError.SSL_EXPIRED: return "expired certificate";
+            case android.net.http.SslError.SSL_IDMISMATCH: return "certificate for another host";
+            case android.net.http.SslError.SSL_NOTYETVALID: return "certificate not valid yet";
+            case android.net.http.SslError.SSL_DATE_INVALID: return "invalid certificate date";
+            default: return "invalid certificate";
+        }
+    }
+
+    // ---- Files: uploads and downloads ------------------------------------------------------
+
+    /** The activity's picker, used when the user (not the agent) clicks a file input. */
+    public void setFileChooser(FileChooser chooser) {
+        mFileChooser = chooser;
+    }
+
+    public void clearFileChooser(FileChooser chooser) {
+        if (mFileChooser == chooser) {
+            mFileChooser = null;
+        }
+    }
+
+    /** The next file chooser the page opens gets {@code files} (null cancels). */
+    void setPendingUploads(Uri[] files) {
+        mUploadConsumed = false;
+        mPendingUploads = files;
+    }
+
+    boolean uploadConsumed() {
+        return mUploadConsumed;
+    }
+
+    /** Whether the page took the pending files; clears them if not. */
+    boolean takeUploadConsumed() {
+        boolean consumed = mUploadConsumed;
+        mPendingUploads = null;
+        mUploadConsumed = false;
+        return consumed;
+    }
+
+    /** Where downloads go: ~/Downloads. */
+    public static java.io.File downloadDir() {
+        return new java.io.File(com.termux.shared.termux.TermuxConstants.TERMUX_HOME_DIR_PATH, "Downloads");
+    }
+
+    private void download(String url, String userAgent, String contentDisposition, String mimeType) {
+        String name = android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType);
+        if (url.startsWith("blob:")) {
+            // Only the page can read its blobs: it sends the bytes back through the bridge.
+            String token = java.util.UUID.randomUUID().toString();
+            mBlobTokens.add(token);
+            log("[download] started " + name, false);
+            mMain.post(() -> webView().evaluateJavascript(BrowserScripts.saveBlob(url, token, name), null));
+            return;
+        }
+        log("[download] started " + name + " from " + url, false);
+        mDownloads.execute(() -> {
+            try {
+                java.io.File target = uniqueFile(name);
+                if (url.startsWith("data:")) {
+                    writeDataUrl(url, target);
+                } else {
+                    java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+                    c.setInstanceFollowRedirects(true);
+                    c.setConnectTimeout(20000);
+                    c.setReadTimeout(60000);
+                    if (userAgent != null) c.setRequestProperty("User-Agent", userAgent);
+                    String cookies = android.webkit.CookieManager.getInstance().getCookie(url);
+                    if (cookies != null) c.setRequestProperty("Cookie", cookies);
+                    int code = c.getResponseCode();
+                    if (code >= 400) {
+                        throw new java.io.IOException("HTTP " + code);
+                    }
+                    try (java.io.InputStream in = c.getInputStream();
+                         java.io.OutputStream out = new java.io.FileOutputStream(target)) {
+                        byte[] buf = new byte[64 * 1024];
+                        for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                    } finally {
+                        c.disconnect();
+                    }
+                }
+                log("[download] saved " + target.getAbsolutePath() + " (" + target.length() + " bytes)", true);
+            } catch (Exception e) {
+                log("[download] failed " + name + ": " + e.getMessage(), true);
+            }
+            changed();
+        });
+    }
+
+    private static java.io.File uniqueFile(String name) throws java.io.IOException {
+        java.io.File dir = downloadDir();
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            throw new java.io.IOException("cannot create " + dir);
+        }
+        String safe = name.replaceAll("[/\\\\:*?\"<>|\\x00-\\x1f]", "_");
+        if (safe.isEmpty() || safe.startsWith(".")) safe = "download" + safe;
+        int dot = safe.lastIndexOf('.');
+        String base = dot > 0 ? safe.substring(0, dot) : safe, ext = dot > 0 ? safe.substring(dot) : "";
+        java.io.File f = new java.io.File(dir, safe);
+        for (int i = 1; f.exists(); i++) {
+            f = new java.io.File(dir, base + " (" + i + ")" + ext);
+        }
+        return f;
+    }
+
+    private static void writeDataUrl(String url, java.io.File target) throws java.io.IOException {
+        int comma = url.indexOf(',');
+        if (comma < 0) throw new java.io.IOException("bad data: URL");
+        String meta = url.substring(5, comma);
+        String data = url.substring(comma + 1);
+        byte[] bytes = meta.endsWith(";base64") ? Base64.decode(data, Base64.DEFAULT)
+                : Uri.decode(data).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        try (java.io.OutputStream out = new java.io.FileOutputStream(target)) {
+            out.write(bytes);
+        }
+    }
+
+    /** What page JavaScript may call: only hand back a blob download this app asked for. */
+    private final class Bridge {
+        @android.webkit.JavascriptInterface
+        public void saveDataUrl(String token, String name, String dataUrl) {
+            if (token == null || !mBlobTokens.remove(token)) {
+                return;
+            }
+            mDownloads.execute(() -> {
+                try {
+                    if (dataUrl == null || dataUrl.isEmpty()) throw new java.io.IOException("the page could not read it");
+                    java.io.File target = uniqueFile(name == null ? "download" : name);
+                    writeDataUrl(dataUrl, target);
+                    log("[download] saved " + target.getAbsolutePath() + " (" + target.length() + " bytes)", true);
+                } catch (Exception e) {
+                    log("[download] failed " + name + ": " + e.getMessage(), true);
+                }
+                changed();
+            });
+        }
+    }
+
+    // ---- User agent ------------------------------------------------------------------------
+
+    /**
+     * Desktop sites check the user agent, not only the window size. Desktop: a Linux Chrome user
+     * agent with the same Chrome version; otherwise WebView's own (mobile). Reloads when it
+     * changes. Returns whether it changed.
+     */
+    boolean setDesktop(boolean desktop) throws Exception {
+        if (mDesktop == desktop) {
+            return false;
+        }
+        mDesktop = desktop;
+        onMain(() -> {
+            WebView w = webView();
+            if (desktop) {
+                String ua = w.getSettings().getUserAgentString();
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("Chrome/([\\d.]+)").matcher(ua == null ? "" : ua);
+                String version = m.find() ? m.group(1) : "120.0.0.0";
+                w.getSettings().setUserAgentString("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/"
+                        + version + " Safari/537.36");
+            } else {
+                w.getSettings().setUserAgentString(null);
+            }
+            if (hasPage()) {
+                w.reload();
+            }
+            return null;
+        }, 5000);
+        return true;
+    }
+
+    boolean desktop() {
+        return mDesktop;
     }
 
     // ---- Operations (agent thread) ----------------------------------------------------------

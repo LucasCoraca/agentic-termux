@@ -11,7 +11,7 @@ import java.util.List;
  * working directory (Android's /data/data and /data/user/0, bind mounts or links) is accepted and a symlink pointing
  * outside of it is not.
  */
-final class PathGuard {
+public final class PathGuard {
 
     private PathGuard() {
     }
@@ -20,7 +20,7 @@ final class PathGuard {
      * Like {@link #resolve(String, String)}, but an absolute path may also point inside one of
      * {@code extraDirs} (e.g. attachments and skills kept outside the working directory).
      */
-    static Path resolve(String workingDir, List<String> extraDirs, String path) throws IOException {
+    public static Path resolve(String workingDir, List<String> extraDirs, String path) throws IOException {
         try {
             return resolve(workingDir, path);
         } catch (SecurityException e) {
