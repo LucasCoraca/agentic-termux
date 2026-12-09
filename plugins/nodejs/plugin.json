@@ -1,0 +1,13 @@
+{
+  "id": "nodejs",
+  "name": "Node.js",
+  "version": "1.0.0",
+  "description": "Installs Node.js LTS with npm, so the agent can run JavaScript, build web projects and use npx-based tools and MCP servers.",
+  "author": "Agentic Termux",
+  "homepage": "https://nodejs.org",
+  "icon": "icon.png",
+  "packages": ["nodejs-lts"],
+  "install": "node --version && npm --version",
+  "uninstall": "pkg uninstall -y nodejs-lts || true",
+  "prompt": "Node.js LTS and npm are installed in Termux. Global packages go in $PREFIX/lib/node_modules; prefer npx or local installs."
+}

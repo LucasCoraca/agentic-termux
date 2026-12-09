@@ -480,6 +480,10 @@ public final class AgentService extends Service {
             if (!skillSection.isEmpty()) {
                 extra.append("\n\n").append(skillSection);
             }
+            String pluginNotes = extensions.plugins().systemPrompt();
+            if (!pluginNotes.isEmpty()) {
+                extra.append("\n\n").append(pluginNotes);
+            }
             String mcpNotes = extensions.hub().instructions();
             if (!mcpNotes.isEmpty()) {
                 extra.append("\n\n## MCP servers\nTools named mcp__<server>__<tool> come from these servers.\n\n").append(mcpNotes);
@@ -767,6 +771,9 @@ public final class AgentService extends Service {
         if (skills != null && !skills.isEmpty()) {
             registry.add(new SkillTool(skills));
         }
+        for (com.termux.agent.core.tool.Tool tool : AgentExtensions.get(this).plugins().tools()) {
+            registry.add(tool);
+        }
         AgentExtensions.get(this).hub().registerTools(registry);
         OkHttpClient httpClient = new OkHttpClient.Builder()
                 .connectTimeout(30, TimeUnit.SECONDS)
@@ -793,7 +800,7 @@ public final class AgentService extends Service {
                 config,
                 new OpenAiClient(httpClient, config),
                 registry,
-                new ProcessCommandRunner(termuxShellPath(), termuxEnv()),
+                new ProcessCommandRunner(termuxShellPath(), shellEnv()),
                 this::askPermission,
                 session);
     }
@@ -802,7 +809,7 @@ public final class AgentService extends Service {
         if (MODE_FREE.equals(mPermissionModes.get(mActiveConversationId))) {
             return PermissionDecision.allow();
         }
-        if (mAlwaysAllowedTools.contains(call.name())) {
+        if (mAlwaysAllowedTools.contains(call.name()) || AgentExtensions.get(this).plugins().autoApproved(call.name())) {
             return PermissionDecision.allow();
         }
         if (SkillTool.NAME.equals(call.name())) {
@@ -1063,6 +1070,13 @@ public final class AgentService extends Service {
 
     private Map<String, String> termuxEnv() {
         return AgentExtensions.termuxEnv(this);
+    }
+
+    /** The Termux environment plus what plugins export to the shell (tokens for their CLIs…). */
+    private Map<String, String> shellEnv() {
+        Map<String, String> env = new java.util.HashMap<>(termuxEnv());
+        env.putAll(AgentExtensions.get(this).plugins().shellEnv());
+        return env;
     }
 
     private String errorMessage(Throwable error) {

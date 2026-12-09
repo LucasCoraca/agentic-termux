@@ -1,0 +1,30 @@
+{
+  "id": "github",
+  "name": "GitHub",
+  "version": "1.0.0",
+  "description": "Installs the GitHub CLI and signs it in with your token, so the agent can work with repositories, issues, pull requests, Actions and releases.",
+  "author": "Agentic Termux",
+  "homepage": "https://cli.github.com",
+  "icon": "icon.png",
+  "packages": ["gh", "git"],
+  "config": [
+    {
+      "key": "GH_TOKEN",
+      "label": "Personal access token",
+      "type": "secret",
+      "required": true,
+      "help": "Create one at github.com/settings/tokens (fine-grained, with access to the repositories the agent should use)."
+    }
+  ],
+  "shellEnv": ["GH_TOKEN"],
+  "tools": [
+    {
+      "name": "my_work",
+      "description": "List the open issues assigned to the user and their open pull requests across GitHub.",
+      "command": "echo '## Issues assigned to me'; gh search issues --assignee=@me --state=open --limit 30; echo; echo '## My open pull requests'; gh search prs --author=@me --state=open --limit 30",
+      "approval": "auto",
+      "timeout": 60
+    }
+  ],
+  "prompt": "The GitHub CLI `gh` is installed and signed in (GH_TOKEN is set in every shell command). Use it through the shell for repositories, issues, pull requests, Actions runs and releases, and `gh api` for anything else. `git` is installed too; to push over HTTPS run `gh auth setup-git` once. Ask before creating, closing, merging or commenting on anything."
+}

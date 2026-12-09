@@ -1063,6 +1063,7 @@ public final class AgentActivity extends AppCompatActivity {
         if (mTts.isSpeaking()) {
             menu.getMenu().add(0, 8, 4, R.string.agent_menu_stop_speaking);
         }
+        menu.getMenu().add(0, 12, 4, R.string.agent_plugins_title);
         menu.getMenu().add(0, 5, 4, R.string.agent_settings);
         menu.getMenu().add(0, 6, 5, R.string.agent_menu_terminal);
         menu.setOnMenuItemClickListener(item -> {
@@ -1082,6 +1083,9 @@ public final class AgentActivity extends AppCompatActivity {
                     return true;
                 case 4:
                     clearConversation();
+                    return true;
+                case 12:
+                    startActivity(new android.content.Intent(this, AgentPluginsActivity.class));
                     return true;
                 case 5:
                     showSettingsDialog();

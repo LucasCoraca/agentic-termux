@@ -1,0 +1,52 @@
+{
+  "id": "ntfy",
+  "name": "Push notifications (ntfy)",
+  "version": "1.0.0",
+  "description": "Lets the agent send push notifications to your phone or computer through ntfy, for example when a long task finishes.",
+  "author": "Agentic Termux",
+  "homepage": "https://ntfy.sh",
+  "icon": "icon.png",
+  "packages": ["curl"],
+  "config": [
+    {
+      "key": "NTFY_TOPIC",
+      "label": "Topic",
+      "type": "text",
+      "required": true,
+      "help": "A hard-to-guess name; subscribe to the same topic in the ntfy app. Anyone who knows it can read the messages."
+    },
+    {
+      "key": "NTFY_SERVER",
+      "label": "Server",
+      "type": "text",
+      "default": "https://ntfy.sh",
+      "help": "Your own ntfy server, or the public one."
+    },
+    {
+      "key": "NTFY_TOKEN",
+      "label": "Access token (optional)",
+      "type": "secret",
+      "help": "For protected topics."
+    }
+  ],
+  "tools": [
+    {
+      "name": "notify",
+      "description": "Send a push notification to the user.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "message": {"type": "string", "description": "The notification text."},
+          "title": {"type": "string", "description": "Optional title."},
+          "priority": {"type": "string", "enum": ["min", "low", "default", "high", "urgent"]},
+          "click": {"type": "string", "description": "Optional URL opened when the notification is tapped."}
+        },
+        "required": ["message"]
+      },
+      "command": "set -- ; [ -n \"$ARG_TITLE\" ] && set -- \"$@\" -H \"Title: $ARG_TITLE\"; [ -n \"$ARG_PRIORITY\" ] && set -- \"$@\" -H \"Priority: $ARG_PRIORITY\"; [ -n \"$ARG_CLICK\" ] && set -- \"$@\" -H \"Click: $ARG_CLICK\"; [ -n \"$NTFY_TOKEN\" ] && set -- \"$@\" -H \"Authorization: Bearer $NTFY_TOKEN\"; curl -sSf --max-time 30 \"$@\" --data-binary \"$ARG_MESSAGE\" \"${NTFY_SERVER:-https://ntfy.sh}/$NTFY_TOPIC\" >/dev/null && echo \"Sent to $NTFY_TOPIC\"",
+      "approval": "auto",
+      "timeout": 40
+    }
+  ],
+  "prompt": "Use the notify tool when the user asks to be told about something, or when a long task they are waiting on finishes."
+}

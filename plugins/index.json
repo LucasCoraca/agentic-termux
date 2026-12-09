@@ -1,0 +1,89 @@
+{
+  "name": "Agentic Termux plugins",
+  "plugins": [
+    {
+      "id": "github",
+      "name": "GitHub",
+      "version": "1.0.0",
+      "description": "Installs the GitHub CLI and signs it in with your token, so the agent can work with repositories, issues, pull requests, Actions and releases.",
+      "author": "Agentic Termux",
+      "homepage": "https://cli.github.com",
+      "path": "github",
+      "icon": "github/icon.png",
+      "files": [
+        {
+          "path": "icon.png",
+          "sha256": "9708ba0add13f8c73ef2ad5de00fec28e55c6fb8bee4ce21d67be01535c30e04"
+        },
+        {
+          "path": "plugin.json",
+          "sha256": "c87e20352af5a9ca39773e112a4aad181f3891becc8a15703f81127349ea4840"
+        }
+      ]
+    },
+    {
+      "id": "nodejs",
+      "name": "Node.js",
+      "version": "1.0.0",
+      "description": "Installs Node.js LTS with npm, so the agent can run JavaScript, build web projects and use npx-based tools and MCP servers.",
+      "author": "Agentic Termux",
+      "homepage": "https://nodejs.org",
+      "path": "nodejs",
+      "icon": "nodejs/icon.png",
+      "files": [
+        {
+          "path": "icon.png",
+          "sha256": "a94c58781b88354ed220e176a38619761e84348213db4129a0f5a6459f4df89a"
+        },
+        {
+          "path": "plugin.json",
+          "sha256": "211a40e92a57342d041216672af917800edd6844bd272a8fc6a7856f7d988ba6"
+        }
+      ]
+    },
+    {
+      "id": "ntfy",
+      "name": "Push notifications (ntfy)",
+      "version": "1.0.0",
+      "description": "Lets the agent send push notifications to your phone or computer through ntfy, for example when a long task finishes.",
+      "author": "Agentic Termux",
+      "homepage": "https://ntfy.sh",
+      "path": "ntfy",
+      "icon": "ntfy/icon.png",
+      "files": [
+        {
+          "path": "icon.png",
+          "sha256": "2c41c4b7abde8700eebf348bd5247a7a066386f4926690b2396be52eb1bc3314"
+        },
+        {
+          "path": "plugin.json",
+          "sha256": "51ccbf0e3834192678caa69bda113881541c8095d42fa0273ff2b376e5c446c4"
+        }
+      ]
+    },
+    {
+      "id": "slack",
+      "name": "Slack",
+      "version": "1.0.0",
+      "description": "Read channels and post messages in your Slack workspace with a bot token.",
+      "author": "Agentic Termux",
+      "homepage": "https://api.slack.com/apps",
+      "path": "slack",
+      "icon": "slack/icon.png",
+      "files": [
+        {
+          "path": "icon.png",
+          "sha256": "36d7631b7b09df6a817b875b77f4322cd0fe68f11be69e3143dc29ef79251e13"
+        },
+        {
+          "path": "plugin.json",
+          "sha256": "0343d57ff304324cf50420ec3be023659d4b496eb409b1fb9907a3f14e782404"
+        },
+        {
+          "path": "slack.sh",
+          "sha256": "40eddbfb389cf6d50b4bec452e31e7ee4dde905408d45abcfdeec483f6d009fa"
+        }
+      ]
+    }
+  ]
+}

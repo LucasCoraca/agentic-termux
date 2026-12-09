@@ -6,6 +6,7 @@ import com.termux.agent.core.mcp.HttpTransport;
 import com.termux.agent.core.mcp.McpHub;
 import com.termux.agent.core.mcp.McpServerConfig;
 import com.termux.agent.core.mcp.StdioTransport;
+import com.termux.agent.core.plugin.Plugins;
 import com.termux.agent.core.skill.Skill;
 import com.termux.agent.core.skill.SkillLoader;
 
@@ -54,10 +55,13 @@ public final class AgentExtensions {
 
     private final Context mContext;
     private final McpHub mHub;
+    private final Plugins mPlugins;
     private volatile String mConfigError;
 
     private AgentExtensions(Context context) {
         mContext = context;
+        // Settings (tokens…) live in the app's private files, outside the folders the agent works in.
+        mPlugins = new Plugins(new File(new File(home(context), ".agent"), "plugins"), new File(context.getFilesDir(), "agent_plugins.json"));
         final OkHttpClient http = new OkHttpClient.Builder()
                 .connectTimeout(20, TimeUnit.SECONDS)
                 .readTimeout(10, TimeUnit.MINUTES)
@@ -100,7 +104,27 @@ public final class AgentExtensions {
 
     /** Folders skills are read from (the agent reads their files by absolute path). */
     public List<File> skillRoots() {
-        return Arrays.asList(new File(home(mContext), ".claude/skills"), skillsDir());
+        List<File> roots = new ArrayList<>(Arrays.asList(new File(home(mContext), ".claude/skills"), skillsDir()));
+        roots.addAll(mPlugins.skillRoots());
+        return roots;
+    }
+
+    public Plugins plugins() {
+        return mPlugins;
+    }
+
+    /** Plugin repository URLs (the default one unless the user changed the list). */
+    public List<String> pluginRepos() {
+        String saved = AgentPrefs.get(mContext).getString(AgentPrefs.PLUGIN_REPOS, null);
+        List<String> out = new ArrayList<>();
+        for (String line : (saved == null ? AgentPrefs.DEFAULT_PLUGIN_REPO : saved).split("\n")) {
+            if (!line.trim().isEmpty()) out.add(line.trim());
+        }
+        return out;
+    }
+
+    public void setPluginRepos(List<String> urls) {
+        AgentPrefs.get(mContext).edit().putString(AgentPrefs.PLUGIN_REPOS, android.text.TextUtils.join("\n", urls)).apply();
     }
 
     // ------------------------------------------------------------------ MCP
@@ -132,7 +156,22 @@ public final class AgentExtensions {
         write(mcpConfigFile(), json);
     }
 
+    /** Servers from mcp.json, plus those of ready plugins (mcp.json wins on a name clash). */
     public List<McpServerConfig> loadMcpConfig() {
+        List<McpServerConfig> list = new ArrayList<>(loadMcpFile());
+        java.util.Set<String> names = new java.util.HashSet<>();
+        for (McpServerConfig c : list) {
+            names.add(c.name);
+        }
+        for (McpServerConfig c : mPlugins.mcpServers()) {
+            if (names.add(c.name)) {
+                list.add(c);
+            }
+        }
+        return list;
+    }
+
+    private List<McpServerConfig> loadMcpFile() {
         File f = mcpConfigFile();
         if (!f.exists()) {
             mConfigError = null;

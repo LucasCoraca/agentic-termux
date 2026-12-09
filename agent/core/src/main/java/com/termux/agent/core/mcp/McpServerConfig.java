@@ -100,7 +100,7 @@ public final class McpServerConfig {
         return out;
     }
 
-    static McpServerConfig parseServer(String name, JsonObject s) {
+    public static McpServerConfig parseServer(String name, JsonObject s) {
         String typeName = str(s, "type", "").toLowerCase(java.util.Locale.ROOT);
         String url = str(s, "url", null);
         if (url == null) {

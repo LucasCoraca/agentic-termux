@@ -83,6 +83,7 @@ public final class AgentSettingsActivity extends AppCompatActivity {
     private TextView mVoiceValue;
     private TextView mVoiceLanguageValue;
     private TextView mMcpValue;
+    private TextView mPluginsValue;
     private TextView mSkillsValue;
     private AgentExtensions mExtensions;
     private TextView mVoiceSpeedValue;
@@ -146,6 +147,8 @@ public final class AgentSettingsActivity extends AppCompatActivity {
 
         mExtensions = AgentExtensions.get(this);
         LinearLayout ext = section(content, R.string.agent_settings_section_extensions);
+        mPluginsValue = row(ext, getString(R.string.agent_plugins_title), "", true,
+                v -> startActivity(new android.content.Intent(this, AgentPluginsActivity.class)));
         mMcpValue = row(ext, getString(R.string.agent_settings_mcp_servers), "", true, v -> showMcpServers());
         mMcpValue.setMaxLines(3);
         row(ext, getString(R.string.agent_settings_mcp_edit), "~/.agent/mcp.json", true, v -> editMcpConfig());
@@ -787,6 +790,17 @@ public final class AgentSettingsActivity extends AppCompatActivity {
         mMcpValue.setText(summary);
         mMcpValue.setTextColor(color(error != null || (!mSyncing && summary.contains("failed"))
                 ? R.color.agent_error : R.color.agent_text_secondary));
+        List<com.termux.agent.core.plugin.Plugins.Installed> plugins = mExtensions.plugins().list();
+        if (plugins.isEmpty()) {
+            mPluginsValue.setText(R.string.agent_plugins_settings_row_summary_none);
+        } else {
+            List<String> names = new java.util.ArrayList<>();
+            for (com.termux.agent.core.plugin.Plugins.Installed p : plugins) {
+                names.add(p.manifest == null ? p.id : p.ready() ? p.manifest.name : p.manifest.name + " (" + getString(
+                        p.enabled ? R.string.agent_plugins_status_needs_settings_short : R.string.agent_plugins_status_off).toLowerCase(java.util.Locale.ROOT) + ")");
+            }
+            mPluginsValue.setText(TextUtils.join(", ", names));
+        }
         List<Skill> skills = mExtensions.skills();
         if (skills.isEmpty()) {
             mSkillsValue.setText(R.string.agent_settings_skills_none);

@@ -31,6 +31,9 @@ public final class AgentPrefs {
     public static final String OPENUI = "openui";
     /** Whether the agent gets the browser tool (default true). */
     public static final String BROWSER = "browser_tool";
+    /** Plugin repository index URLs, one per line. */
+    public static final String PLUGIN_REPOS = "plugin_repos";
+    public static final String DEFAULT_PLUGIN_REPO = "https://raw.githubusercontent.com/LucasCoraca/agentic-termux/main/plugins/index.json";
 
     public static final String DEFAULT_BASE_URL = "http://127.0.0.1:8080/v1";
     public static final String DEFAULT_MODEL = "Qwen3.8-27B-coding";

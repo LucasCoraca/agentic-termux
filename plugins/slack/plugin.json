@@ -1,0 +1,56 @@
+{
+  "id": "slack",
+  "name": "Slack",
+  "version": "1.0.0",
+  "description": "Read channels and post messages in your Slack workspace with a bot token.",
+  "author": "Agentic Termux",
+  "homepage": "https://api.slack.com/apps",
+  "icon": "icon.png",
+  "packages": ["curl", "jq"],
+  "config": [
+    {
+      "key": "SLACK_BOT_TOKEN",
+      "label": "Bot token (xoxb-…)",
+      "type": "secret",
+      "required": true,
+      "help": "Create an app at api.slack.com/apps, add the scopes channels:read, channels:history, chat:write (and groups:* for private channels), install it, and copy the Bot User OAuth Token. Invite the bot to the channels it should see."
+    }
+  ],
+  "tools": [
+    {
+      "name": "list_channels",
+      "description": "List the Slack channels the bot can see, with their ids.",
+      "command": "sh \"$PLUGIN_DIR/slack.sh\" list_channels",
+      "approval": "auto"
+    },
+    {
+      "name": "read_channel",
+      "description": "Read the latest messages of a Slack channel, oldest first.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "channel": {"type": "string", "description": "Channel id (C…) or name (#general)."},
+          "limit": {"type": "integer", "description": "How many messages (default 20, max 200)."}
+        },
+        "required": ["channel"]
+      },
+      "command": "sh \"$PLUGIN_DIR/slack.sh\" read_channel",
+      "approval": "auto"
+    },
+    {
+      "name": "send_message",
+      "description": "Post a message to a Slack channel (Slack mrkdwn formatting), optionally as a reply in a thread.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "channel": {"type": "string", "description": "Channel id (C…) or name (#general)."},
+          "text": {"type": "string", "description": "The message."},
+          "thread_ts": {"type": "string", "description": "Timestamp of the message to reply to, for a thread reply."}
+        },
+        "required": ["channel", "text"]
+      },
+      "command": "sh \"$PLUGIN_DIR/slack.sh\" send_message",
+      "approval": "ask"
+    }
+  ]
+}
