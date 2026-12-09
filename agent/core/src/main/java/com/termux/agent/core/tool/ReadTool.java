@@ -25,7 +25,7 @@ public final class ReadTool implements Tool {
     @Override
     public String execute(JsonObject args, ToolContext context) throws Exception {
         String path = requireString(args, "path");
-        Path target = PathGuard.resolve(context.workingDir(), path);
+        Path target = PathGuard.resolve(context.workingDir(), context.extraDirs(), path);
         if (!Files.exists(target)) {
             return "Error: file not found: " + path;
         }

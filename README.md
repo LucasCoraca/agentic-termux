@@ -16,7 +16,8 @@ The agent talks to any **OpenAI-compatible API**: a llama.cpp / llama-swap / Oll
 **Agent**
 - Tools: `shell` (live output streamed into the chat), `read`, `write`, `list`, `termux_api` (battery, notifications, camera, location… needs the [Termux:API](https://github.com/termux/termux-api) app), and `skill`.
 - **Ask** mode asks before each tool call (*Deny / Allow once / Always allow*). **Free** mode (the lock button) runs tools without asking. The mode is per conversation.
-- A loop guard stops the agent when it keeps repeating the identical tool call.
+- **Working directory per conversation.** Starting a new conversation opens a folder picker (Home, shared storage, any path, or a new folder); change it later from the ⋮ menu. Shell commands start there, and `read` / `write` / `list` stay inside it (plus attachments and skills). Defaults to the last folder used, else `~`.
+- **Loop detection**: when the agent repeats the same tool calls with the same results (one call, or a cycle like A → B → A → B), it's told it is in a loop and asked to change approach; if it keeps going, the calls are blocked and then the run is stopped.
 - **MCP servers** from `~/.agent/mcp.json`, in the Claude Desktop `{"mcpServers": {...}}` format (local commands over stdio, or remote servers over HTTP / SSE).
 - **Skills** from `~/.agent/skills/<name>/SKILL.md`; `~/.claude/skills` is read too.
 - Runs in a foreground service, so a reply keeps going when you switch apps.

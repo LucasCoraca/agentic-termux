@@ -3,6 +3,8 @@ package com.termux.app;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import com.termux.shared.termux.TermuxConstants;
+
 /** Agent settings keys and defaults, shared by the chat and settings screens. */
 public final class AgentPrefs {
 
@@ -23,6 +25,8 @@ public final class AgentPrefs {
     public static final String TTS_LANGUAGE = "tts_language";
     public static final String STT_MODEL = "stt_model";
     public static final String STT_LANGUAGE = "stt_language";
+    /** Working directory last chosen; new conversations start in it. */
+    public static final String LAST_WORK_DIR = "last_work_dir";
 
     public static final String DEFAULT_BASE_URL = "http://127.0.0.1:8080/v1";
     public static final String DEFAULT_MODEL = "Qwen3.8-27B-coding";
@@ -49,6 +53,36 @@ public final class AgentPrefs {
 
     public static String model(Context c) {
         return get(c).getString(MODEL, DEFAULT_MODEL);
+    }
+
+    /** Where conversations work when none was chosen: the Termux home, like a new terminal. */
+    public static String defaultWorkDir(Context c) {
+        return TermuxConstants.TERMUX_HOME_DIR_PATH;
+    }
+
+    /** Working directory for new conversations: the last one chosen, else the default. */
+    public static String newConversationWorkDir(Context c) {
+        String dir = get(c).getString(LAST_WORK_DIR, "");
+        return dir == null || dir.isEmpty() ? defaultWorkDir(c) : dir;
+    }
+
+    /** The conversation's working directory (empty means the default). */
+    public static String workDir(Context c, String conversationDir) {
+        return conversationDir == null || conversationDir.isEmpty() ? defaultWorkDir(c) : conversationDir;
+    }
+
+    /** Shows a path with the Termux home as "~". */
+    public static String displayPath(Context c, String path) {
+        // Android names the app's files dir both /data/data/<pkg> and /data/user/0/<pkg>.
+        for (String home : new String[]{TermuxConstants.TERMUX_HOME_DIR_PATH, AgentExtensions.home(c).getAbsolutePath()}) {
+            if (path.equals(home)) {
+                return "~";
+            }
+            if (path.startsWith(home + "/")) {
+                return "~" + path.substring(home.length());
+            }
+        }
+        return path;
     }
 
     public static String systemPrompt(Context c) {

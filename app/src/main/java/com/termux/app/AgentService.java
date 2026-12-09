@@ -466,6 +466,10 @@ public final class AgentService extends Service {
             }
             skills = extensions.skills();
             StringBuilder extra = new StringBuilder();
+            extra.append("\n\n## Working directory\n").append(config.workingDir())
+                    .append("\nShell commands start here, and relative paths in the file tools resolve against it. "
+                            + "The read, write and list tools only work inside it (plus attachment and skill files); "
+                            + "use the shell for anything elsewhere.");
             String skillSection = SkillLoader.systemPromptSection(skills);
             if (!skillSection.isEmpty()) {
                 extra.append("\n\n").append(skillSection);

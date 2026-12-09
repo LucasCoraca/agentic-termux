@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collections;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -34,5 +35,19 @@ class PathGuardTest {
         assertThrows(SecurityException.class, () -> PathGuard.resolve(work.toString(), "../outside/x"));
         assertThrows(SecurityException.class, () -> PathGuard.resolve(work.toString(), "link/x"));
         assertThrows(SecurityException.class, () -> PathGuard.resolve(work.toString(), "/etc/passwd"));
+    }
+
+    @Test
+    void extraDirsAllowAbsolutePathsOnly() throws Exception {
+        Path work = Files.createDirectories(tmp.resolve("home/project"));
+        Path attachments = Files.createDirectories(tmp.resolve("home/attachments"));
+        Files.write(attachments.resolve("a.png"), "x".getBytes());
+        java.util.List<String> extra = Collections.singletonList(attachments.toString());
+        assertEquals(attachments.resolve("a.png").toRealPath(),
+                PathGuard.resolve(work.toString(), extra, attachments.resolve("a.png").toString()));
+        assertEquals(work.toRealPath().resolve("b.txt"), PathGuard.resolve(work.toString(), extra, "b.txt"));
+        // Relative paths stay relative to the working directory, and other places stay closed.
+        assertThrows(SecurityException.class, () -> PathGuard.resolve(work.toString(), extra, "../attachments/a.png"));
+        assertThrows(SecurityException.class, () -> PathGuard.resolve(work.toString(), extra, tmp.resolve("home/x").toString()));
     }
 }

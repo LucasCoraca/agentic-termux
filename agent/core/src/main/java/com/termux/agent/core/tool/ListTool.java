@@ -31,7 +31,7 @@ public final class ListTool implements Tool {
         if (args != null && args.has("path") && !args.get("path").isJsonNull()) {
             path = args.get("path").getAsString();
         }
-        Path target = PathGuard.resolve(context.workingDir(), path);
+        Path target = PathGuard.resolve(context.workingDir(), context.extraDirs(), path);
         if (!Files.exists(target)) {
             return "Error: path not found: " + path;
         }

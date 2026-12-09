@@ -98,7 +98,8 @@ public final class AgentExtensions {
         return new File(configDir(), "skills");
     }
 
-    private List<File> skillRoots() {
+    /** Folders skills are read from (the agent reads their files by absolute path). */
+    public List<File> skillRoots() {
         return Arrays.asList(new File(home(mContext), ".claude/skills"), skillsDir());
     }
 

@@ -393,7 +393,7 @@ public final class AgentEngine {
             }
         };
         try {
-            return tool.execute(args, new ToolContext(config.workingDir(), commandRunner, outputListener, cancelled::get));
+            return tool.execute(args, new ToolContext(config.workingDir(), config.extraDirs(), commandRunner, outputListener, cancelled::get));
         } catch (Exception e) {
             return "Error: " + e.getClass().getSimpleName() + ": " + e.getMessage();
         }

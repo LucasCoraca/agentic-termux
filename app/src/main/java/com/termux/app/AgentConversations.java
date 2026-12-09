@@ -42,6 +42,8 @@ public final class AgentConversations {
         public long createdAt;
         public long updatedAt;
         public String permissionMode = MODE_ASK;
+        /** Absolute working directory for tools; empty means the default. */
+        public String workDir = "";
         public final List<Item> items = new ArrayList<>();
 
         public Conversation(String id) {
@@ -151,6 +153,7 @@ public final class AgentConversations {
         conversation.updatedAt = object.optLong("updatedAt", conversation.createdAt);
         String mode = object.optString("permissionMode", Conversation.MODE_ASK);
         conversation.permissionMode = Conversation.MODE_FREE.equals(mode) ? Conversation.MODE_FREE : Conversation.MODE_ASK;
+        conversation.workDir = object.optString("workDir", "");
         JSONArray items = object.optJSONArray("items");
         if (items != null) {
             for (int i = 0; i < items.length(); i++) {
@@ -171,6 +174,9 @@ public final class AgentConversations {
         object.put("updatedAt", conversation.updatedAt);
         if (!Conversation.MODE_ASK.equals(conversation.permissionMode)) {
             object.put("permissionMode", conversation.permissionMode);
+        }
+        if (!conversation.workDir.isEmpty()) {
+            object.put("workDir", conversation.workDir);
         }
         JSONArray items = new JSONArray();
         for (Item item : conversation.items) {

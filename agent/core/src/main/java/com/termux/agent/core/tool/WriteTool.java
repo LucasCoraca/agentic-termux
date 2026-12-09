@@ -24,7 +24,7 @@ public final class WriteTool implements Tool {
     public String execute(JsonObject args, ToolContext context) throws Exception {
         String path = requireString(args, "path");
         String content = requireString(args, "content");
-        Path target = PathGuard.resolve(context.workingDir(), path);
+        Path target = PathGuard.resolve(context.workingDir(), context.extraDirs(), path);
         Path parent = target.getParent();
         if (parent != null) {
             Files.createDirectories(parent);

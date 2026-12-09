@@ -54,6 +54,7 @@ import com.termux.agent.core.message.ToolCall;
 import com.termux.app.AgentAttachments;
 import com.termux.app.AgentContextWindows;
 import com.termux.app.AgentConversations;
+import com.termux.app.AgentExtensions;
 import com.termux.app.AgentPrefs;
 import com.termux.app.AgentTts;
 import com.termux.app.AgentStt;
@@ -717,13 +718,27 @@ public final class AgentActivity extends AppCompatActivity {
             return;
         }
 
+        String workDir = AgentPrefs.workDir(this, mConversation.workDir);
+        boolean compacting = AgentService.COMPACT_COMMAND.equalsIgnoreCase(prompt == null ? "" : prompt.trim());
+        if (!compacting && !new java.io.File(workDir).isDirectory()) {
+            setStatus(getString(R.string.agent_workdir_missing, AgentPrefs.displayPath(this, workDir)));
+            showWorkDirPicker();
+            return;
+        }
+        List<String> extraDirs = new ArrayList<>();
+        extraDirs.add(AgentAttachments.dir().getAbsolutePath());
+        for (java.io.File root : AgentExtensions.get(this).skillRoots()) {
+            extraDirs.add(root.getAbsolutePath());
+        }
+
         JsonObject extraBody = AgentProviders.reasoningBody(this, AgentProviders.active(this), model);
         AgentConfig config = AgentConfig.builder()
                 .baseUrl(baseUrl)
                 .apiKey(apiKey)
                 .model(model)
                 .systemPrompt(AgentPrefs.systemPrompt(this))
-                .workingDir(getFilesDir().getAbsolutePath())
+                .workingDir(workDir)
+                .extraDirs(extraDirs)
                 .extraBody(extraBody)
                 .contextWindow(contextWindow())  // 0 = unknown: the service detects it
                 // A threshold above 100% never triggers; overflow errors still compact.
@@ -916,6 +931,8 @@ public final class AgentActivity extends AppCompatActivity {
         menu.getMenu().add(0, 4, 3, R.string.agent_menu_clear).setEnabled(!mRunning);
         menu.getMenu().add(0, 9, 4, getString(R.string.agent_menu_effort,
                 AgentEffortDialog.label(this, AgentProviders.effort(this, AgentProviders.active(this))).split(" · ")[0]));
+        menu.getMenu().add(0, 10, 4, getString(R.string.agent_menu_workdir,
+                AgentPrefs.displayPath(this, AgentPrefs.workDir(this, mConversation.workDir))));
         menu.getMenu().add(0, 7, 4, R.string.agent_menu_read_aloud).setCheckable(true).setChecked(autoReadEnabled());
         if (mTts.isSpeaking()) {
             menu.getMenu().add(0, 8, 4, R.string.agent_menu_stop_speaking);
@@ -964,11 +981,24 @@ public final class AgentActivity extends AppCompatActivity {
                 case 9:
                     AgentEffortDialog.show(this, this::updateHeader);
                     return true;
+                case 10:
+                    showWorkDirPicker();
+                    return true;
                 default:
                     return false;
             }
         });
         menu.show();
+    }
+
+    /** Lets the user pick this conversation's working directory; also the default for new ones. */
+    private void showWorkDirPicker() {
+        AgentDirPicker.show(this, AgentPrefs.workDir(this, mConversation.workDir), path -> {
+            mConversation.workDir = path;
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putString(AgentPrefs.LAST_WORK_DIR, path).apply();
+            saveConversation();
+            setStatus(getString(R.string.agent_workdir_set, AgentPrefs.displayPath(this, path)));
+        });
     }
 
     private void showModelPicker() {
@@ -1072,6 +1102,7 @@ public final class AgentActivity extends AppCompatActivity {
         if (mRunning) return;
         saveConversation();
         mConversation = AgentConversations.create();
+        mConversation.workDir = AgentPrefs.newConversationWorkDir(this);
         if (getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean(AgentPrefs.DEFAULT_FREE_MODE, false)) {
             mConversation.permissionMode = AgentConversations.Conversation.MODE_FREE;
         }
@@ -1087,6 +1118,8 @@ public final class AgentActivity extends AppCompatActivity {
         saveConversation();
         updateHeader();
         setStatus(getString(R.string.agent_status_idle));
+        // Each conversation works in its own folder: ask which one (Cancel keeps the last used).
+        showWorkDirPicker();
     }
 
     @Override
@@ -1149,6 +1182,7 @@ public final class AgentActivity extends AppCompatActivity {
         if (id.equals(mConversation.id)) {
             if (mConversations.isEmpty()) {
                 mConversation = AgentConversations.create();
+                mConversation.workDir = AgentPrefs.newConversationWorkDir(this);
                 mConversations.add(mConversation);
             } else {
                 mConversation = mConversations.get(0);
@@ -1170,6 +1204,7 @@ public final class AgentActivity extends AppCompatActivity {
         mConversations.addAll(AgentConversations.load(this));
         if (mConversations.isEmpty()) {
             mConversation = AgentConversations.create();
+            mConversation.workDir = AgentPrefs.newConversationWorkDir(this);
             mConversations.add(mConversation);
         } else {
             mConversation = mConversations.get(0);

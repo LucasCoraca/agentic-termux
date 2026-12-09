@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.List;
 
 /**
  * Resolves a tool path inside the working directory. Compares real paths, so an alias of the
@@ -13,6 +14,26 @@ import java.nio.file.Paths;
 final class PathGuard {
 
     private PathGuard() {
+    }
+
+    /**
+     * Like {@link #resolve(String, String)}, but an absolute path may also point inside one of
+     * {@code extraDirs} (e.g. attachments and skills kept outside the working directory).
+     */
+    static Path resolve(String workingDir, List<String> extraDirs, String path) throws IOException {
+        try {
+            return resolve(workingDir, path);
+        } catch (SecurityException e) {
+            if (extraDirs != null && Paths.get(path).isAbsolute()) {
+                for (String dir : extraDirs) {
+                    try {
+                        return resolve(dir, path);
+                    } catch (SecurityException ignored) {
+                    }
+                }
+            }
+            throw e;
+        }
     }
 
     static Path resolve(String workingDir, String path) throws IOException {
@@ -28,7 +49,8 @@ final class PathGuard {
                 return base.resolve(p.relativize(target));
             }
         }
-        throw new SecurityException("path escapes working directory: " + path);
+        throw new SecurityException("path is outside the working directory (" + workingDir + "): " + path
+                + ". The file tools only work inside it; use the shell for other locations.");
     }
 
     /** Real path of {@code p}, or of its nearest existing ancestor plus the rest when missing. */

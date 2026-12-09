@@ -1,6 +1,9 @@
 package com.termux.agent.core.config;
 
 import com.google.gson.JsonObject;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 public final class AgentConfig {
 
@@ -11,6 +14,7 @@ public final class AgentConfig {
     private final int maxSteps;
     private final double temperature;
     private final String workingDir;
+    private final List<String> extraDirs;
     private final int maxRepeatedToolCalls;
     private final int maxRetries;
     private final long retryBaseDelayMs;
@@ -27,6 +31,7 @@ public final class AgentConfig {
         this.maxSteps = b.maxSteps;
         this.temperature = b.temperature;
         this.workingDir = b.workingDir;
+        this.extraDirs = Collections.unmodifiableList(new ArrayList<>(b.extraDirs));
         this.maxRepeatedToolCalls = b.maxRepeatedToolCalls;
         this.maxRetries = b.maxRetries;
         this.retryBaseDelayMs = b.retryBaseDelayMs;
@@ -62,6 +67,11 @@ public final class AgentConfig {
 
     public String workingDir() {
         return workingDir;
+    }
+
+    /** Directories besides the working directory that the file tools may use by absolute path. */
+    public List<String> extraDirs() {
+        return extraDirs;
     }
 
     /** Retries of a request that failed with a transient error (0 = fail at once). */
@@ -107,6 +117,7 @@ public final class AgentConfig {
                 .maxSteps(maxSteps)
                 .temperature(temperature)
                 .workingDir(workingDir)
+                .extraDirs(extraDirs)
                 .maxRepeatedToolCalls(maxRepeatedToolCalls)
                 .maxRetries(maxRetries)
                 .retryBaseDelayMs(retryBaseDelayMs)
@@ -128,6 +139,7 @@ public final class AgentConfig {
         private int maxSteps = 0;
         private double temperature = 0.2;
         private String workingDir = ".";
+        private List<String> extraDirs = Collections.emptyList();
         private int maxRepeatedToolCalls = 3;
         private int maxRetries = 5;
         private long retryBaseDelayMs = 2_000L;
@@ -168,6 +180,11 @@ public final class AgentConfig {
 
         public Builder workingDir(String v) {
             this.workingDir = v;
+            return this;
+        }
+
+        public Builder extraDirs(List<String> v) {
+            this.extraDirs = v == null ? Collections.<String>emptyList() : v;
             return this;
         }
 
