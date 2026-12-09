@@ -281,6 +281,56 @@ class OpenAiClientTest {
         }
     }
 
+    @Test
+    void sendsContentForEmptyToolAndUserMessages() throws Exception {
+        StringBuilder sse = new StringBuilder();
+        sse.append("data: ").append(gson.toJson(textChunk("ok"))).append("\n\n");
+        sse.append("data: [DONE]\n\n");
+        AtomicReference<String> requestBody = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[4096];
+            int read;
+            while ((read = exchange.getRequestBody().read(buffer)) != -1) {
+                out.write(buffer, 0, read);
+            }
+            requestBody.set(out.toString("UTF-8"));
+            byte[] bytes = sse.toString().getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            AgentConfig config = AgentConfig.builder()
+                    .baseUrl("http://127.0.0.1:" + port + "/v1")
+                    .build();
+            OkHttpClient httpClient = new OkHttpClient.Builder()
+                    .readTimeout(5, TimeUnit.SECONDS)
+                    .build();
+            OpenAiClient client = new OpenAiClient(httpClient, config);
+            List<Message> messages = new ArrayList<>();
+            messages.add(Message.user("hi"));
+            messages.add(Message.assistant("", Collections.singletonList(
+                    new com.termux.agent.core.message.ToolCall("c1", "browser", "{}"))));
+            messages.add(Message.toolResult("c1", ""));
+            messages.add(Message.user(""));
+            client.chat(new LlmRequest("model", messages, Collections.emptyList(), 0.2, "auto"),
+                    new LlmStreamListener() {
+                    });
+            JsonArray sent = JsonParser.parseString(requestBody.get()).getAsJsonObject().getAsJsonArray("messages");
+            assertEquals(4, sent.size());
+            assertEquals(false, sent.get(1).getAsJsonObject().has("content"));
+            assertEquals("(no output)", sent.get(2).getAsJsonObject().get("content").getAsString());
+            assertEquals("", sent.get(3).getAsJsonObject().get("content").getAsString());
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private JsonObject reasoningChunk(String reasoning) {
         JsonObject delta = new JsonObject();
         delta.addProperty("reasoning_content", reasoning);

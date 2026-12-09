@@ -153,6 +153,11 @@ public final class OpenAiClient implements LlmClient {
                     + " attached, but the current model has no image input, so it was not sent]");
         } else if (!m.content().isEmpty()) {
             jm.addProperty("content", m.content());
+        } else if (m.role() == Role.TOOL) {
+            // Servers reject non-assistant messages without content; say the result was empty.
+            jm.addProperty("content", "(no output)");
+        } else if (m.role() != Role.ASSISTANT) {
+            jm.addProperty("content", "");
         }
         if (m.hasToolCalls()) {
             JsonArray tcs = new JsonArray();
