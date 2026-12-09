@@ -3,4 +3,6 @@
     <item name="agent_pulse_tag" type="id" />
     <item name="agent_user_bubble_tag" type="id" />
     <item name="agent_openui_parts" type="id" />
+    <!-- On a Markdown view: the folder its relative file links resolve against. -->
+    <item name="agent_link_base" type="id" />
 </resources>

@@ -192,6 +192,30 @@
     <string name="agent_browser_float">Floating window</string>
     <string name="agent_browser_close">Close the browser window</string>
     <string name="agent_browser_full_screen">Full screen</string>
+    <string name="agent_files_show">Browse the working folder</string>
+    <string name="agent_files_back">Back</string>
+    <string name="agent_files_close">Close the file browser</string>
+    <string name="agent_files_refresh">Refresh</string>
+    <string name="agent_files_open_with">Open with another app</string>
+    <string name="agent_files_source">Show the source</string>
+    <string name="agent_files_open_browser">Open in the browser</string>
+    <string name="agent_files_empty">This folder is empty.</string>
+    <string name="agent_files_unreadable">This folder can\'t be read.</string>
+    <string name="agent_files_binary">No preview for this file (%1$s).</string>
+    <string name="agent_files_truncated">Showing the first %1$d lines.</string>
+    <string name="agent_files_not_found">Not found: %1$s</string>
+    <plurals name="agent_files_items">
+        <item quantity="one">%1$d item</item>
+        <item quantity="other">%1$d items</item>
+    </plurals>
+    <plurals name="agent_files_pages">
+        <item quantity="one">%1$d page</item>
+        <item quantity="other">%1$d pages</item>
+    </plurals>
+    <string name="agent_files_working_folder">Working folder · %1$s</string>
+    <string name="agent_files_no_app">No app can open this file.</string>
+    <string name="agent_files_mentioned">Added %1$s to the message</string>
+    <string name="agent_files_read_failed">Can\'t read this file: %1$s</string>
     <string name="agent_browser_agent_action">Agent: %1$s</string>
     <string name="agent_settings_browser">Browser tool</string>
     <string name="agent_settings_browser_desc">Let the agent open, read, click and screenshot web pages to test what it builds. It keeps working while the app is closed.</string>

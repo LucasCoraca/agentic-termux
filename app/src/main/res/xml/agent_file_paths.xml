@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Shared with the camera (capture target) and viewers (opening attachments). -->
+<!-- Shared with the camera (capture target) and viewers (opening attachments, and files from
+     the file browser's "Open with"). Nothing is exported: each file is granted to one app. -->
 <paths>
     <cache-path name="camera" path="agent-camera/" />
     <files-path name="attachments" path="home/attachments/" />
+    <files-path name="files" path="." />
+    <external-path name="storage" path="." />
 </paths>

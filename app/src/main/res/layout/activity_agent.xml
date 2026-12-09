@@ -88,6 +88,16 @@
             </LinearLayout>
 
             <ImageButton
+                android:id="@+id/agent_files_button"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="@drawable/agent_bg_icon_button"
+                android:contentDescription="@string/agent_files_show"
+                android:padding="13dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_oc_folder" />
+
+            <ImageButton
                 android:id="@+id/agent_browser_button"
                 android:layout_width="48dp"
                 android:layout_height="48dp"

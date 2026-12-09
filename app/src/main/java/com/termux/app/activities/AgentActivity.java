@@ -32,6 +32,9 @@ import android.widget.ListView;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.annotation.NonNull;
 
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
@@ -393,6 +396,8 @@ public final class AgentActivity extends AppCompatActivity {
     };
 
     private com.termux.app.browser.BrowserPanel mBrowserPanel;
+    /** The file browser, in place of the header and chat like the full-screen browser. */
+    private com.termux.app.files.FilesPanel mFilesPanel;
     private com.termux.app.browser.BrowserFloat mBrowserFloat;
     /** Which browser window is on screen now. */
     private com.termux.app.browser.AgentBrowser.Mode mBrowserShown = com.termux.app.browser.AgentBrowser.Mode.HIDDEN;
@@ -477,6 +482,13 @@ public final class AgentActivity extends AppCompatActivity {
 
         findViewById(R.id.agent_drawer_button).setOnClickListener(v -> openDrawer());
         findViewById(R.id.agent_browser_button).setOnClickListener(v -> toggleBrowser());
+        findViewById(R.id.agent_files_button).setOnClickListener(v -> {
+            if (mFilesPanel != null && mFilesPanel.getVisibility() == View.VISIBLE) {
+                hideFiles();
+            } else {
+                showFiles(null, 0);
+            }
+        });
         findViewById(R.id.agent_menu_button).setOnClickListener(this::showOverflowMenu);
         findViewById(R.id.agent_menu_button).setOnLongClickListener(v -> {
             showContextDialog();
@@ -887,6 +899,12 @@ public final class AgentActivity extends AppCompatActivity {
             closeDrawer();
             return;
         }
+        if (mFilesPanel != null && mFilesPanel.getVisibility() == View.VISIBLE) {
+            if (!mFilesPanel.back()) {
+                hideFiles();
+            }
+            return;
+        }
         if (mBrowserShown == com.termux.app.browser.AgentBrowser.Mode.FULL) {
             if (!com.termux.app.browser.AgentBrowser.get(this).userBack()) {
                 setBrowserMode(com.termux.app.browser.AgentBrowser.Mode.HIDDEN);
@@ -1231,6 +1249,167 @@ public final class AgentActivity extends AppCompatActivity {
         setStatus(getString(R.string.agent_status_idle));
         // Each conversation works in its own folder: ask which one (Cancel keeps the last used).
         showWorkDirPicker();
+    }
+
+    // ---- Files -----------------------------------------------------------------------------
+
+    /**
+     * Opens the file browser on the conversation's working directory, or on {@code target}
+     * (a file is previewed, at {@code line} when above 0).
+     */
+    private void showFiles(java.io.File target, int line) {
+        if (mFilesPanel == null) {
+            mFilesPanel = new com.termux.app.files.FilesPanel(this, new com.termux.app.files.FilesPanel.Host() {
+                @Override
+                public void onClose() {
+                    hideFiles();
+                }
+
+                @Override
+                public void onOpenInBrowser(java.io.File file) {
+                    hideFiles();
+                    com.termux.app.browser.AgentBrowser.get(AgentActivity.this).userOpen(android.net.Uri.fromFile(file).toString());
+                    setBrowserMode(com.termux.app.browser.AgentBrowser.Mode.FULL);
+                }
+
+                @Override
+                public void renderMarkdown(TextView view, String markdown, java.io.File baseDir) {
+                    view.setTag(R.id.agent_link_base, baseDir);
+                    mMarkwon.setMarkdown(view, markdown);
+                }
+
+                @Override
+                public void onMention(String path) {
+                    insertIntoPrompt("`" + path + "`");
+                    Toast.makeText(AgentActivity.this, getString(R.string.agent_files_mentioned, path), Toast.LENGTH_SHORT).show();
+                }
+            }, mMono);
+            mFilesPanel.setVisibility(View.GONE);
+            LinearLayout column = findViewById(R.id.agent_main_column);
+            column.addView(mFilesPanel, 0, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        }
+        if (mBrowserShown == com.termux.app.browser.AgentBrowser.Mode.FULL) {
+            setBrowserMode(com.termux.app.browser.AgentBrowser.Mode.HIDDEN);
+        }
+        mFilesPanel.setRoot(AgentPrefs.workDir(this, mConversation == null ? null : mConversation.workDir));
+        if (target != null) {
+            mFilesPanel.openFile(target, line);
+        } else {
+            mFilesPanel.refresh();
+        }
+        hideKeyboard(mPromptInput);
+        findViewById(R.id.agent_header).setVisibility(View.GONE);
+        findViewById(R.id.agent_chat_frame).setVisibility(View.GONE);
+        mFilesPanel.setVisibility(View.VISIBLE);
+    }
+
+    private void hideFiles() {
+        if (mFilesPanel == null || mFilesPanel.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        mFilesPanel.setVisibility(View.GONE);
+        findViewById(R.id.agent_header).setVisibility(View.VISIBLE);
+        findViewById(R.id.agent_chat_frame).setVisibility(View.VISIBLE);
+    }
+
+    /** Adds text at the cursor of the message box, with spaces around it. */
+    private void insertIntoPrompt(String text) {
+        android.text.Editable e = mPromptInput.getText();
+        int at = Math.max(0, mPromptInput.getSelectionEnd());
+        String before = at > 0 && !Character.isWhitespace(e.charAt(at - 1)) ? " " : "";
+        e.insert(at, before + text + " ");
+    }
+
+    /** The working directory of the conversation shown. */
+    private String currentWorkDir() {
+        return AgentPrefs.workDir(this, mConversation == null ? null : mConversation.workDir);
+    }
+
+    /**
+     * Opens a link from a reply: paths of files open in the file browser; web links in the
+     * browser app. Returns false for links that are not files.
+     */
+    private boolean openFileLink(View view, String link) {
+        com.termux.app.files.FileLinks.Target t = resolveFileLink(view, link);
+        if (t == null) {
+            return false;
+        }
+        if (!t.file.exists()) {
+            Toast.makeText(this, getString(R.string.agent_files_not_found, AgentPrefs.displayPath(this, t.file.getAbsolutePath())),
+                    Toast.LENGTH_SHORT).show();
+            return true;
+        }
+        showFiles(t.file, t.line);
+        return true;
+    }
+
+    /**
+     * A path from a reply or a Markdown file: relative to the Markdown file's folder when it
+     * exists there, else to the working directory. Null for web links.
+     */
+    private com.termux.app.files.FileLinks.Target resolveFileLink(View view, String link) {
+        String home = com.termux.shared.termux.TermuxConstants.TERMUX_HOME_DIR_PATH;
+        Object base = view == null ? null : view.getTag(R.id.agent_link_base);
+        if (base instanceof java.io.File) {
+            com.termux.app.files.FileLinks.Target t = com.termux.app.files.FileLinks.parse(link, ((java.io.File) base).getAbsolutePath(), home);
+            if (t == null || t.file.exists()) {
+                return t;
+            }
+        }
+        return com.termux.app.files.FileLinks.parse(link, currentWorkDir(), home);
+    }
+
+    /** Makes inline code that names an existing file or folder tappable. */
+    private void linkFilePaths(TextView view, android.text.Spannable text) {
+        FileCodeSpan[] spans = text.getSpans(0, text.length(), FileCodeSpan.class);
+        if (spans.length == 0) {
+            return;
+        }
+        final int linkColor = ContextCompat.getColor(this, R.color.agent_link);
+        for (FileCodeSpan span : spans) {
+            int start = text.getSpanStart(span), end = text.getSpanEnd(span);
+            if (start < 0 || end <= start) {
+                continue;
+            }
+            // Markwon pads inline code with no-break spaces.
+            String code = text.subSequence(start, end).toString().replace('\u00a0', ' ').trim();
+            if (!com.termux.app.files.FileLinks.looksLikePath(code)) {
+                continue;
+            }
+            com.termux.app.files.FileLinks.Target t = resolveFileLink(view, code);
+            if (t == null || !t.file.exists()) {
+                continue;
+            }
+            span.linkColor = linkColor;
+            text.setSpan(new android.text.style.ClickableSpan() {
+                @Override
+                public void onClick(@NonNull View widget) {
+                    showFiles(t.file, t.line);
+                }
+
+                @Override
+                public void updateDrawState(@NonNull android.text.TextPaint ds) {
+                    // The code span draws it (in the link color).
+                }
+            }, start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+    }
+
+    /** Inline code that turns the link color when it names a file (span order is not reliable). */
+    private static final class FileCodeSpan extends io.noties.markwon.core.spans.CodeSpan {
+        int linkColor;
+
+        FileCodeSpan(@NonNull MarkwonTheme theme) {
+            super(theme);
+        }
+
+        @Override
+        public void updateDrawState(android.text.TextPaint ds) {
+            super.updateDrawState(ds);
+            if (linkColor != 0) {
+                ds.setColor(linkColor);
+            }
+        }
     }
 
     // ---- Browser ---------------------------------------------------------------------------
@@ -2028,6 +2207,38 @@ public final class AgentActivity extends AppCompatActivity {
                 .usePlugin(io.noties.markwon.SoftBreakAddsNewLinePlugin.create())
                 .usePlugin(TablePlugin.create(this))
                 .usePlugin(new AbstractMarkwonPlugin() {
+                    @Override
+                    public void configureConfiguration(@NonNull io.noties.markwon.MarkwonConfiguration.Builder builder) {
+                        // Paths open in the file browser; other links as before.
+                        io.noties.markwon.LinkResolverDef web = new io.noties.markwon.LinkResolverDef();
+                        builder.linkResolver((view, link) -> {
+                            if (!openFileLink(view, link)) {
+                                web.resolve(view, link);
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void afterSetText(@NonNull TextView textView) {
+                        // Selectable text ignores links; this keeps selection and opens them.
+                        if (textView.isTextSelectable() && !(textView.getMovementMethod() instanceof SelectableLinkMovement)) {
+                            textView.setMovementMethod(SelectableLinkMovement.INSTANCE);
+                        }
+                    }
+
+                    @Override
+                    public void configureSpansFactory(@NonNull io.noties.markwon.MarkwonSpansFactory.Builder builder) {
+                        builder.setFactory(org.commonmark.node.Code.class,
+                                (configuration, props) -> new FileCodeSpan(configuration.theme()));
+                    }
+
+                    @Override
+                    public void beforeSetText(@NonNull TextView textView, @NonNull android.text.Spanned markdown) {
+                        if (markdown instanceof android.text.Spannable) {
+                            linkFilePaths(textView, (android.text.Spannable) markdown);
+                        }
+                    }
+
                     @Override
                     public void configureTheme(MarkwonTheme.Builder builder) {
                         builder.codeTypeface(mMono != null ? mMono : Typeface.MONOSPACE)
