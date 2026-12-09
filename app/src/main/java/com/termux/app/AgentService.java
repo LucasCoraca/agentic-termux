@@ -757,6 +757,9 @@ public final class AgentService extends Service {
         registry.add(new WriteTool());
         registry.add(new ListTool());
         registry.add(new TermuxApiTool());
+        if (AgentPrefs.get(this).getBoolean(AgentPrefs.BROWSER, true)) {
+            registry.add(new com.termux.app.browser.BrowserTool(this));
+        }
         List<Skill> skills = mRunSkills;
         if (skills != null && !skills.isEmpty()) {
             registry.add(new SkillTool(skills));

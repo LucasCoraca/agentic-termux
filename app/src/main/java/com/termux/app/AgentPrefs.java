@@ -29,6 +29,8 @@ public final class AgentPrefs {
     public static final String LAST_WORK_DIR = "last_work_dir";
     /** Teach the model OpenUI Lang so it can answer with native UI. */
     public static final String OPENUI = "openui";
+    /** Whether the agent gets the browser tool (default true). */
+    public static final String BROWSER = "browser_tool";
 
     public static final String DEFAULT_BASE_URL = "http://127.0.0.1:8080/v1";
     public static final String DEFAULT_MODEL = "Qwen3.8-27B-coding";

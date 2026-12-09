@@ -185,6 +185,16 @@
     <string name="agent_openui_errors">Some of this UI could not be shown:\n%1$s</string>
     <string name="agent_openui_required">Required</string>
     <string name="agent_openui_invalid_email">Not a valid email address</string>
+    <string name="agent_browser">Browser</string>
+    <string name="agent_browser_show">Show or close the browser</string>
+    <string name="agent_browser_address_hint">Search or type a URL</string>
+    <string name="agent_browser_reload">Reload</string>
+    <string name="agent_browser_float">Floating window</string>
+    <string name="agent_browser_close">Close the browser window</string>
+    <string name="agent_browser_full_screen">Full screen</string>
+    <string name="agent_browser_agent_action">Agent: %1$s</string>
+    <string name="agent_settings_browser">Browser tool</string>
+    <string name="agent_settings_browser_desc">Let the agent open, read, click and screenshot web pages to test what it builds. It keeps working while the app is closed.</string>
     <string name="agent_settings_openui">Rich UI (OpenUI)</string>
     <string name="agent_settings_openui_desc">Let the agent answer with cards, tables, charts and forms</string>
     <string name="agent_search_conversations">Search conversations</string>

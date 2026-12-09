@@ -125,6 +125,8 @@ public final class AgentSettingsActivity extends AppCompatActivity {
                 getString(R.string.agent_settings_default_free_desc), AgentPrefs.DEFAULT_FREE_MODE, false);
         switchRow(behavior, getString(R.string.agent_settings_openui),
                 getString(R.string.agent_settings_openui_desc), AgentPrefs.OPENUI, true);
+        switchRow(behavior, getString(R.string.agent_settings_browser),
+                getString(R.string.agent_settings_browser_desc), AgentPrefs.BROWSER, true);
         mSystemPromptValue = row(behavior, getString(R.string.agent_settings_system_prompt), "", true, v -> editSystemPrompt());
         mSystemPromptValue.setMaxLines(2);
 

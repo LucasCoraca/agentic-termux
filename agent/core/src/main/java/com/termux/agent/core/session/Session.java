@@ -33,6 +33,19 @@ public final class Session {
         messages.add(message);
     }
 
+    /**
+     * Drops the images of earlier user messages that start with {@code prefix} (tool screenshots),
+     * keeping their text, so only the newest screenshot costs context.
+     */
+    public synchronized void stripImages(String prefix) {
+        for (int i = 0; i < messages.size(); i++) {
+            Message m = messages.get(i);
+            if (m.hasImages() && m.content().startsWith(prefix)) {
+                messages.set(i, Message.user(m.content() + " [image removed; take a new screenshot to see the page]"));
+            }
+        }
+    }
+
     public synchronized List<Message> messages() {
         return Collections.unmodifiableList(new ArrayList<>(messages));
     }

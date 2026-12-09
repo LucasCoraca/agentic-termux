@@ -29,6 +29,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class AgentEngine {
 
     private static final String EMPTY_RESPONSE_PLACEHOLDER = "(the model returned an empty response)";
+    /** Text of the user message that carries tool screenshots; see {@link Session#stripImages}. */
+    public static final String TOOL_IMAGES_NOTE = "[Images from the tool calls above]";
     static final String LOOP_STOPPED = "Stopped: the model kept repeating the same tool calls after being told it was in a loop.";
 
     private final AgentConfig config;
@@ -39,6 +41,8 @@ public final class AgentEngine {
     private final Session session;
     private final AtomicBoolean cancelled = new AtomicBoolean();
     private boolean autoCompactFailed;
+    /** Images tools attached during the current step, sent after its tool results. */
+    private final List<String> stepImages = new ArrayList<>();
 
     public AgentEngine(
             AgentConfig config,
@@ -163,6 +167,9 @@ public final class AgentEngine {
                 return finalContent;
             }
             List<ToolCall> calls = response.toolCalls();
+            synchronized (stepImages) {
+                stepImages.clear();
+            }
             for (int i = 0; i < calls.size(); i++) {
                 ToolCall call = calls.get(i);
                 if (cancelled.get()) {
@@ -187,6 +194,7 @@ public final class AgentEngine {
                 session.add(Message.toolResult(call.id(), result));
                 safeListener.onToolResult(call.id(), call.name(), result);
             }
+            addStepImages();
         }
         String stopped = "Stopped: max steps reached";
         session.add(Message.assistant(stopped, null));
@@ -366,6 +374,23 @@ public final class AgentEngine {
         return stopped;
     }
 
+    /**
+     * Tool results are text-only in the OpenAI API, so screenshots go in a user message after
+     * them. Older screenshots lose their image so they do not fill the context.
+     */
+    private void addStepImages() {
+        List<String> images;
+        synchronized (stepImages) {
+            if (stepImages.isEmpty()) {
+                return;
+            }
+            images = new ArrayList<>(stepImages);
+            stepImages.clear();
+        }
+        session.stripImages(TOOL_IMAGES_NOTE);
+        session.add(Message.user(TOOL_IMAGES_NOTE, images));
+    }
+
     private String executeTool(ToolCall call, AgentListener listener) {
         JsonObject args;
         try {
@@ -393,7 +418,13 @@ public final class AgentEngine {
             }
         };
         try {
-            return tool.execute(args, new ToolContext(config.workingDir(), config.extraDirs(), commandRunner, outputListener, cancelled::get));
+            ToolContext context = new ToolContext(config.workingDir(), config.extraDirs(), commandRunner, outputListener, cancelled::get)
+                    .withImages(config.vision(), image -> {
+                        synchronized (stepImages) {
+                            stepImages.add(image);
+                        }
+                    });
+            return tool.execute(args, context);
         } catch (Exception e) {
             return "Error: " + e.getClass().getSimpleName() + ": " + e.getMessage();
         }

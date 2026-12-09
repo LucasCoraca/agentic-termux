@@ -391,6 +391,13 @@ public final class AgentActivity extends AppCompatActivity {
         }
     };
 
+    private com.termux.app.browser.BrowserPanel mBrowserPanel;
+    private com.termux.app.browser.BrowserFloat mBrowserFloat;
+    /** Which browser window is on screen now. */
+    private com.termux.app.browser.AgentBrowser.Mode mBrowserShown = com.termux.app.browser.AgentBrowser.Mode.HIDDEN;
+    private boolean mStarted;
+    private final com.termux.app.browser.AgentBrowser.Listener mBrowserListener = this::syncBrowser;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -450,6 +457,7 @@ public final class AgentActivity extends AppCompatActivity {
         mMarkwon = buildMarkwon();
 
         findViewById(R.id.agent_drawer_button).setOnClickListener(v -> openDrawer());
+        findViewById(R.id.agent_browser_button).setOnClickListener(v -> toggleBrowser());
         findViewById(R.id.agent_menu_button).setOnClickListener(this::showOverflowMenu);
         findViewById(R.id.agent_menu_button).setOnLongClickListener(v -> {
             showContextDialog();
@@ -499,6 +507,9 @@ public final class AgentActivity extends AppCompatActivity {
     protected void onStart() {
         super.onStart();
         AgentService.setUiVisible(this, true);
+        mStarted = true;
+        com.termux.app.browser.AgentBrowser.get(this).addListener(mBrowserListener);
+        syncBrowser();
         mTts.addListener(mTtsListener);
         mStt.addListener(mSttListener);
         onSttStateChanged();
@@ -514,6 +525,10 @@ public final class AgentActivity extends AppCompatActivity {
     @Override
     protected void onStop() {
         AgentService.setUiVisible(this, false);
+        mStarted = false;
+        com.termux.app.browser.AgentBrowser.get(this).removeListener(mBrowserListener);
+        // The page keeps running off screen while the app is away.
+        syncBrowser();
         mTts.removeListener(mTtsListener);
         mStt.removeListener(mSttListener);
         // Never keep the microphone open in the background; what was said is still transcribed.
@@ -851,6 +866,12 @@ public final class AgentActivity extends AppCompatActivity {
             closeDrawer();
             return;
         }
+        if (mBrowserShown == com.termux.app.browser.AgentBrowser.Mode.FULL) {
+            if (!com.termux.app.browser.AgentBrowser.get(this).userBack()) {
+                setBrowserMode(com.termux.app.browser.AgentBrowser.Mode.HIDDEN);
+            }
+            return;
+        }
         super.onBackPressed();
     }
 
@@ -998,6 +1019,7 @@ public final class AgentActivity extends AppCompatActivity {
                 AgentEffortDialog.label(this, AgentProviders.effort(this, AgentProviders.active(this))).split(" · ")[0]));
         menu.getMenu().add(0, 10, 4, getString(R.string.agent_menu_workdir,
                 AgentPrefs.displayPath(this, AgentPrefs.workDir(this, mConversation.workDir))));
+        menu.getMenu().add(0, 11, 4, R.string.agent_browser);
         menu.getMenu().add(0, 7, 4, R.string.agent_menu_read_aloud).setCheckable(true).setChecked(autoReadEnabled());
         if (mTts.isSpeaking()) {
             menu.getMenu().add(0, 8, 4, R.string.agent_menu_stop_speaking);
@@ -1048,6 +1070,9 @@ public final class AgentActivity extends AppCompatActivity {
                     return true;
                 case 10:
                     showWorkDirPicker();
+                    return true;
+                case 11:
+                    setBrowserMode(com.termux.app.browser.AgentBrowser.Mode.FULL);
                     return true;
                 default:
                     return false;
@@ -1185,6 +1210,88 @@ public final class AgentActivity extends AppCompatActivity {
         setStatus(getString(R.string.agent_status_idle));
         // Each conversation works in its own folder: ask which one (Cancel keeps the last used).
         showWorkDirPicker();
+    }
+
+    // ---- Browser ---------------------------------------------------------------------------
+
+    /** The globe button: closes the browser window, or reopens the last one used. */
+    private void toggleBrowser() {
+        com.termux.app.browser.AgentBrowser browser = com.termux.app.browser.AgentBrowser.get(this);
+        setBrowserMode(browser.mode() == com.termux.app.browser.AgentBrowser.Mode.HIDDEN
+                ? browser.lastShownMode() : com.termux.app.browser.AgentBrowser.Mode.HIDDEN);
+    }
+
+    private void setBrowserMode(com.termux.app.browser.AgentBrowser.Mode mode) {
+        com.termux.app.browser.AgentBrowser.get(this).setMode(mode);
+        syncBrowser();
+        if (mode == com.termux.app.browser.AgentBrowser.Mode.FULL && mBrowserPanel != null) {
+            mBrowserPanel.focusAddressIfEmpty();
+        }
+    }
+
+    /**
+     * Shows the browser window the browser's mode asks for: the full-screen panel (in place of
+     * the header and chat; the message box stays), the floating card over the chat, or none.
+     * While the app is in the background neither is shown and the page runs off screen.
+     */
+    private void syncBrowser() {
+        com.termux.app.browser.AgentBrowser browser = com.termux.app.browser.AgentBrowser.get(this);
+        com.termux.app.browser.AgentBrowser.Mode want = mStarted ? browser.mode() : com.termux.app.browser.AgentBrowser.Mode.HIDDEN;
+        if (want != mBrowserShown) {
+            // Hide the old window first, then show the new one (which takes the page).
+            if (mBrowserShown == com.termux.app.browser.AgentBrowser.Mode.FULL) {
+                mBrowserPanel.hidePage();
+                mBrowserPanel.setVisibility(View.GONE);
+                findViewById(R.id.agent_header).setVisibility(View.VISIBLE);
+                findViewById(R.id.agent_chat_frame).setVisibility(View.VISIBLE);
+            } else if (mBrowserShown == com.termux.app.browser.AgentBrowser.Mode.FLOAT) {
+                mBrowserFloat.hidePage();
+            }
+            if (want == com.termux.app.browser.AgentBrowser.Mode.FULL) {
+                if (mBrowserPanel == null) {
+                    mBrowserPanel = new com.termux.app.browser.BrowserPanel(this, new com.termux.app.browser.BrowserPanel.Host() {
+                        @Override
+                        public void onClose() {
+                            setBrowserMode(com.termux.app.browser.AgentBrowser.Mode.HIDDEN);
+                        }
+
+                        @Override
+                        public void onFloat() {
+                            setBrowserMode(com.termux.app.browser.AgentBrowser.Mode.FLOAT);
+                        }
+                    });
+                    LinearLayout column = findViewById(R.id.agent_main_column);
+                    column.addView(mBrowserPanel, 0, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+                }
+                hideKeyboard(mPromptInput);
+                findViewById(R.id.agent_header).setVisibility(View.GONE);
+                findViewById(R.id.agent_chat_frame).setVisibility(View.GONE);
+                mBrowserPanel.setVisibility(View.VISIBLE);
+                mBrowserPanel.showPage();
+            } else if (want == com.termux.app.browser.AgentBrowser.Mode.FLOAT) {
+                if (mBrowserFloat == null) {
+                    mBrowserFloat = new com.termux.app.browser.BrowserFloat(this, new com.termux.app.browser.BrowserFloat.Host() {
+                        @Override
+                        public void onFullScreen() {
+                            setBrowserMode(com.termux.app.browser.AgentBrowser.Mode.FULL);
+                        }
+
+                        @Override
+                        public void onClose() {
+                            setBrowserMode(com.termux.app.browser.AgentBrowser.Mode.HIDDEN);
+                        }
+                    });
+                    android.widget.FrameLayout chat = findViewById(R.id.agent_chat_frame);
+                    chat.addView(mBrowserFloat, new android.widget.FrameLayout.LayoutParams(1, 1));
+                }
+                mBrowserFloat.showPage();
+            }
+            mBrowserShown = want;
+        }
+        android.widget.ImageButton button = findViewById(R.id.agent_browser_button);
+        // Blue while the floating window is open (the header is hidden in full screen).
+        button.setImageTintList(android.content.res.ColorStateList.valueOf(ContextCompat.getColor(this,
+                mBrowserShown == com.termux.app.browser.AgentBrowser.Mode.FLOAT ? R.color.agent_series_1 : R.color.agent_text)));
     }
 
     @Override
@@ -2522,6 +2629,12 @@ public final class AgentActivity extends AppCompatActivity {
                 commandView.setText(path);
                 commandView.setVisibility(View.VISIBLE);
             }
+        } else if ("browser".equals(name)) {
+            String summary = browserSummary(args);
+            if (commandView != null && !TextUtils.isEmpty(summary)) {
+                commandView.setText(summary);
+                commandView.setVisibility(View.VISIBLE);
+            }
         } else {
             String summary = args == null ? "" : args;
             if (commandView != null && !TextUtils.isEmpty(summary)) {
@@ -2542,6 +2655,29 @@ public final class AgentActivity extends AppCompatActivity {
             item.content = detailView != null && detailView.getVisibility() == View.VISIBLE
                     ? detailView.getText().toString() : "";
         }
+    }
+
+    /** "open https://…", "click [3]", "type [2] "hello"", "eval document.title"… */
+    private String browserSummary(String args) {
+        String action = extractArg(args, "action");
+        if (TextUtils.isEmpty(action)) {
+            return args == null ? "" : truncate(args, 200);
+        }
+        StringBuilder sb = new StringBuilder(action);
+        String ref = extractArg(args, "ref");
+        String url = extractArg(args, "url");
+        String text = extractArg(args, "text");
+        String script = extractArg(args, "script");
+        String key = extractArg(args, "key");
+        String direction = extractArg(args, "direction");
+        if (!TextUtils.isEmpty(url)) sb.append(' ').append(url);
+        if (!TextUtils.isEmpty(ref)) sb.append(" [").append(ref).append(']');
+        else if (!TextUtils.isEmpty(extractArg(args, "x"))) sb.append(' ').append(extractArg(args, "x")).append(',').append(extractArg(args, "y"));
+        if (!TextUtils.isEmpty(text)) sb.append(" \"").append(truncate(text, 60)).append('"');
+        if (!TextUtils.isEmpty(key)) sb.append(' ').append(key);
+        if (!TextUtils.isEmpty(direction)) sb.append(' ').append(direction);
+        if (!TextUtils.isEmpty(script)) sb.append(' ').append(truncate(script.replace('\n', ' '), 120));
+        return sb.toString();
     }
 
     private String extractArg(String args, String key) {
@@ -2700,6 +2836,7 @@ public final class AgentActivity extends AppCompatActivity {
             case "fetch":
             case "web":
             case "webfetch":
+            case "browser":
                 return R.drawable.ic_oc_tool_web;
             case "todo":
             case "todowrite":
