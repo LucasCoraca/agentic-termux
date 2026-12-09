@@ -53,6 +53,9 @@ import com.termux.agent.core.config.AgentConfig;
 import com.termux.agent.core.message.ToolCall;
 import com.termux.app.AgentAttachments;
 import com.termux.app.AgentContextWindows;
+import com.termux.app.AgentConversationSearch;
+import com.termux.app.openui.OpenUiSegments;
+import com.termux.app.openui.OpenUiView;
 import com.termux.app.AgentConversations;
 import com.termux.app.AgentExtensions;
 import com.termux.app.AgentPrefs;
@@ -97,6 +100,9 @@ public final class AgentActivity extends AppCompatActivity {
     private DrawerLayout mDrawerLayout;
     private ListView mDrawerList;
     private BaseAdapter mDrawerAdapter;
+    /** Drawer rows: the conversations matching the search box (all of them when it is empty). */
+    private final List<AgentConversationSearch.Result> mDrawerRows = new ArrayList<>();
+    private EditText mDrawerSearch;
     private TextView mTitleView;
     private TextView mSubtitleView;
     private AgentContextRing mContextRing;
@@ -831,6 +837,9 @@ public final class AgentActivity extends AppCompatActivity {
     }
 
     private void closeDrawer() {
+        if (mDrawerSearch != null && mDrawerSearch.hasFocus()) {
+            hideKeyboard(mDrawerSearch);
+        }
         if (mDrawerLayout != null && !mWideLayout) {
             mDrawerLayout.closeDrawer(GravityCompat.START);
         }
@@ -845,16 +854,37 @@ public final class AgentActivity extends AppCompatActivity {
         super.onBackPressed();
     }
 
+    private void hideKeyboard(View view) {
+        android.view.inputmethod.InputMethodManager imm =
+                (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            imm.hideSoftInputFromWindow(view.getWindowToken(), 0);
+        }
+        view.clearFocus();
+    }
+
     private void setupDrawer() {
+        mDrawerSearch = findViewById(R.id.agent_drawer_search);
+        View drawerEmpty = findViewById(R.id.agent_drawer_empty);
         mDrawerAdapter = new BaseAdapter() {
             @Override
+            public void notifyDataSetChanged() {
+                // Every change to the list (new, deleted, renamed, updated) re-runs the search.
+                String query = mDrawerSearch == null ? "" : mDrawerSearch.getText().toString();
+                mDrawerRows.clear();
+                mDrawerRows.addAll(AgentConversationSearch.search(mConversations, query));
+                drawerEmpty.setVisibility(mDrawerRows.isEmpty() && !query.trim().isEmpty() ? View.VISIBLE : View.GONE);
+                super.notifyDataSetChanged();
+            }
+
+            @Override
             public int getCount() {
-                return mConversations.size();
+                return mDrawerRows.size();
             }
 
             @Override
             public Object getItem(int position) {
-                return mConversations.get(position);
+                return mDrawerRows.get(position);
             }
 
             @Override
@@ -866,8 +896,23 @@ public final class AgentActivity extends AppCompatActivity {
             public View getView(int position, View convertView, ViewGroup parent) {
                 View row = convertView != null ? convertView
                         : getLayoutInflater().inflate(R.layout.item_agent_drawer_row, parent, false);
-                AgentConversations.Conversation conversation = mConversations.get(position);
+                AgentConversationSearch.Result result = mDrawerRows.get(position);
+                AgentConversations.Conversation conversation = result.conversation;
                 boolean selected = mConversation != null && conversation.id.equals(mConversation.id);
+                TextView snippet = row.findViewById(R.id.agent_drawer_row_snippet);
+                if (result.snippet == null) {
+                    snippet.setVisibility(View.GONE);
+                } else {
+                    android.text.SpannableString text = new android.text.SpannableString(result.snippet);
+                    if (result.matchEnd > result.matchStart) {
+                        text.setSpan(new android.text.style.ForegroundColorSpan(ContextCompat.getColor(AgentActivity.this, R.color.agent_text)),
+                                result.matchStart, result.matchEnd, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        text.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
+                                result.matchStart, result.matchEnd, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    }
+                    snippet.setText(text);
+                    snippet.setVisibility(View.VISIBLE);
+                }
                 TextView title = row.findViewById(R.id.agent_drawer_row_title);
                 title.setText(conversationTitle(conversation));
                 setWeight(title, selected ? 530 : 440);
@@ -881,16 +926,36 @@ public final class AgentActivity extends AppCompatActivity {
             }
         };
         mDrawerList.setAdapter(mDrawerAdapter);
+        mDrawerAdapter.notifyDataSetChanged();
+        mDrawerSearch.addTextChangedListener(new android.text.TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(android.text.Editable s) {
+                mDrawerAdapter.notifyDataSetChanged();
+                mDrawerList.setSelection(0);
+            }
+        });
+        mDrawerSearch.setOnEditorActionListener((v, actionId, event) -> {
+            hideKeyboard(v);
+            return true;
+        });
         mDrawerList.setOnItemClickListener((parent, view, position, id) -> {
             if (mRunning) {
                 setStatus(getString(R.string.agent_status_running));
                 return;
             }
-            switchConversation(mConversations.get(position).id);
+            switchConversation(mDrawerRows.get(position).conversation.id);
             closeDrawer();
         });
         mDrawerList.setOnItemLongClickListener((parent, view, position, id) -> {
-            AgentConversations.Conversation conversation = mConversations.get(position);
+            AgentConversations.Conversation conversation = mDrawerRows.get(position).conversation;
             new AlertDialog.Builder(this)
                     .setTitle(R.string.agent_delete_conversation_title)
                     .setMessage(conversationTitle(conversation))
@@ -1407,7 +1472,7 @@ public final class AgentActivity extends AppCompatActivity {
         setupThinkingToggle(view);
         TextView textView = view.findViewById(R.id.agent_message_text);
         if (!TextUtils.isEmpty(item.content)) {
-            mMarkwon.setMarkdown(textView, item.content);
+            renderMessage(textView, item.content, false);
             setupMessageActions(view, item);
         }
         if (!TextUtils.isEmpty(item.reasoning)) {
@@ -1421,6 +1486,114 @@ public final class AgentActivity extends AppCompatActivity {
         addChatView(view);
         updateEmptyHint();
     }
+
+    /**
+     * Shows an assistant message: markdown, with {@code ```openui-lang} blocks rendered as native
+     * UI. Extra text and UI parts are kept after the message's text view and reused while it
+     * streams, so a block keeps its state (typed text, selected tab) between updates.
+     */
+    private void renderMessage(TextView textView, String content, boolean streaming) {
+        @SuppressWarnings("unchecked")
+        List<View> parts = (List<View>) textView.getTag(R.id.agent_openui_parts);
+        ViewGroup parent = (ViewGroup) textView.getParent();
+        if (!OpenUiSegments.hasUi(content) || parent == null) {
+            if (parts != null) {
+                for (View part : parts) {
+                    if (parent != null) {
+                        parent.removeView(part);
+                    }
+                }
+                textView.setTag(R.id.agent_openui_parts, null);
+            }
+            textView.setVisibility(View.VISIBLE);
+            mMarkwon.setMarkdown(textView, content);
+            return;
+        }
+        if (parts == null) {
+            parts = new ArrayList<>();
+            textView.setTag(R.id.agent_openui_parts, parts);
+        }
+        List<OpenUiSegments.Segment> segments = OpenUiSegments.split(content);
+        int first = 0;
+        if (!segments.isEmpty() && !segments.get(0).ui) {
+            textView.setVisibility(View.VISIBLE);
+            mMarkwon.setMarkdown(textView, segments.get(0).text.trim());
+            first = 1;
+        } else {
+            textView.setText("");
+            textView.setVisibility(View.GONE);
+        }
+        int base = parent.indexOfChild(textView) + 1;
+        int count = segments.size() - first;
+        for (int i = 0; i < count; i++) {
+            OpenUiSegments.Segment seg = segments.get(first + i);
+            View part = i < parts.size() ? parts.get(i) : null;
+            if (part != null && (seg.ui != (part instanceof OpenUiView))) {
+                // The shape changed (rare): drop this part and everything after it.
+                for (int j = parts.size() - 1; j >= i; j--) {
+                    parent.removeView(parts.remove(j));
+                }
+                part = null;
+            }
+            if (part == null) {
+                part = seg.ui ? new OpenUiView(this, mOpenUiHost) : newMessagePart(textView);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.topMargin = dp(i == 0 && first == 0 ? 2 : 12);
+                parent.addView(part, base + i, lp);
+                parts.add(part);
+            }
+            if (seg.ui) {
+                ((OpenUiView) part).setProgram(seg.text, streaming && !seg.closed);
+            } else {
+                mMarkwon.setMarkdown((TextView) part, seg.text.trim());
+            }
+        }
+        for (int j = parts.size() - 1; j >= count; j--) {
+            parent.removeView(parts.remove(j));
+        }
+    }
+
+    /** A text view styled like the message text, for text after a UI block. */
+    private TextView newMessagePart(TextView like) {
+        TextView t = new TextView(this);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_PX, like.getTextSize());
+        t.setTextColor(like.getTextColors());
+        t.setLinkTextColor(like.getLinkTextColors());
+        t.setLineSpacing(like.getLineSpacingExtra(), like.getLineSpacingMultiplier());
+        t.setTextIsSelectable(true);
+        return t;
+    }
+
+    /** Actions from OpenUI blocks: buttons send messages or open links. */
+    private final OpenUiView.Host mOpenUiHost = new OpenUiView.Host() {
+        @Override
+        public void sendPrompt(String text) {
+            if (mRunning) {
+                setStatus(getString(R.string.agent_status_running));
+                return;
+            }
+            send(text);
+        }
+
+        @Override
+        public void openUrl(String url) {
+            android.net.Uri uri = android.net.Uri.parse(url);
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(java.util.Locale.ROOT);
+            if (!scheme.equals("http") && !scheme.equals("https")) {
+                return; // Only web links; never intents or files from model output.
+            }
+            try {
+                startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, uri));
+            } catch (android.content.ActivityNotFoundException ignored) {
+            }
+        }
+
+        @Override
+        public void markdown(TextView view, String text) {
+            mMarkwon.setMarkdown(view, text);
+        }
+    };
 
     private void addRenderedTool(AgentConversations.Item item) {
         String id = "hist-" + UUID.randomUUID().toString();
@@ -1472,7 +1645,7 @@ public final class AgentActivity extends AppCompatActivity {
             ensureCurrentAssistant();
             noteStreamedChunk();
             mCurrentAssistantText.append(delta);
-            mMarkwon.setMarkdown(mCurrentAssistant, mCurrentAssistantText.toString());
+            renderMessage(mCurrentAssistant, mCurrentAssistantText.toString(), true);
             if (mSpeechFeeder == null && mCurrentAssistantView != null && autoReadEnabled()) {
                 mSpeechFeeder = new AgentTts.SentenceFeeder(mTts, mCurrentAssistantView);
             }
@@ -1649,6 +1822,10 @@ public final class AgentActivity extends AppCompatActivity {
         if (mCurrentAssistantView != null && mCurrentAssistantItem != null
                 && !TextUtils.isEmpty(mCurrentAssistantItem.content)) {
             mCurrentAssistantView.findViewById(R.id.agent_message_actions).setVisibility(View.VISIBLE);
+        }
+        if (mCurrentAssistant != null && mCurrentAssistantText.length() > 0
+                && OpenUiSegments.hasUi(mCurrentAssistantText.toString())) {
+            renderMessage(mCurrentAssistant, mCurrentAssistantText.toString(), false);
         }
         mCurrentAssistantView = null;
         if (mCurrentThinkingLabel != null) {

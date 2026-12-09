@@ -470,6 +470,9 @@ public final class AgentService extends Service {
                     .append("\nShell commands start here, and relative paths in the file tools resolve against it. "
                             + "The read, write and list tools only work inside it (plus attachment and skill files); "
                             + "use the shell for anything elsewhere.");
+            if (AgentPrefs.get(this).getBoolean(AgentPrefs.OPENUI, true)) {
+                extra.append("\n\n").append(com.termux.app.openui.OpenUiLibrary.systemPrompt());
+            }
             String skillSection = SkillLoader.systemPromptSection(skills);
             if (!skillSection.isEmpty()) {
                 extra.append("\n\n").append(skillSection);

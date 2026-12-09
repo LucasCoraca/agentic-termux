@@ -33,4 +33,13 @@
     <color name="agent_top_bar">@color/agent_background</color>
     <color name="agent_input">@color/agent_floating</color>
     <color name="agent_assistant_bubble">@color/agent_background</color>
+    <!-- Chart series (validated categorical palette, fixed order; see OpenUiCharts). -->
+    <color name="agent_series_1">#257de0</color>
+    <color name="agent_series_2">#f47230</color>
+    <color name="agent_series_3">#00b894</color>
+    <color name="agent_series_4">#f2a600</color>
+    <color name="agent_series_5">#ee7fac</color>
+    <color name="agent_series_6">#008a17</color>
+    <color name="agent_series_7">#6a4ce2</color>
+    <color name="agent_series_8">#ec4647</color>
 </resources>

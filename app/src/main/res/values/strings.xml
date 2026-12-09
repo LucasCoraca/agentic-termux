@@ -181,6 +181,14 @@
     <string name="agent_settings_default_free_desc">Default permission mode for new conversations</string>
     <string name="agent_settings_effort">Reasoning effort</string>
     <string name="agent_menu_effort">Reasoning effort: %1$s</string>
+    <string name="agent_openui_empty">(nothing to show)</string>
+    <string name="agent_openui_errors">Some of this UI could not be shown:\n%1$s</string>
+    <string name="agent_openui_required">Required</string>
+    <string name="agent_openui_invalid_email">Not a valid email address</string>
+    <string name="agent_settings_openui">Rich UI (OpenUI)</string>
+    <string name="agent_settings_openui_desc">Let the agent answer with cards, tables, charts and forms</string>
+    <string name="agent_search_conversations">Search conversations</string>
+    <string name="agent_search_no_results">No conversations match.</string>
     <string name="agent_menu_workdir">Working directory: %1$s</string>
     <string name="agent_workdir_title">Working directory</string>
     <string name="agent_workdir_use">Select</string>

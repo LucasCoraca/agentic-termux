@@ -405,6 +405,41 @@
             android:textColor="@color/agent_text"
             android:textSize="24sp" />
 
+        <EditText
+            android:id="@+id/agent_drawer_search"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="16dp"
+            android:layout_marginEnd="16dp"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/agent_bg_input"
+            android:drawableStart="@drawable/ic_oc_search"
+            android:drawablePadding="8dp"
+            android:hint="@string/agent_search_conversations"
+            android:imeOptions="actionSearch"
+            android:importantForAutofill="no"
+            android:inputType="text"
+            android:paddingStart="12dp"
+            android:paddingTop="9dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="9dp"
+            android:singleLine="true"
+            android:textColor="@color/agent_text"
+            android:textColorHint="@color/agent_text_tertiary"
+            android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/agent_drawer_empty"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingStart="20dp"
+            android:paddingTop="12dp"
+            android:paddingEnd="20dp"
+            android:text="@string/agent_search_no_results"
+            android:textColor="@color/agent_text_secondary"
+            android:textSize="14sp"
+            android:visibility="gone" />
+
         <ListView
             android:id="@+id/agent_drawer_list"
             android:layout_width="match_parent"

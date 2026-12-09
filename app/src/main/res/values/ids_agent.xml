@@ -2,4 +2,5 @@
 <resources>
     <item name="agent_pulse_tag" type="id" />
     <item name="agent_user_bubble_tag" type="id" />
+    <item name="agent_openui_parts" type="id" />
 </resources>

@@ -18,6 +18,8 @@ The agent talks to any **OpenAI-compatible API**: a llama.cpp / llama-swap / Oll
 - **Ask** mode asks before each tool call (*Deny / Allow once / Always allow*). **Free** mode (the lock button) runs tools without asking. The mode is per conversation.
 - **Working directory per conversation.** Starting a new conversation opens a folder picker (Home, shared storage, any path, or a new folder); change it later from the ⋮ menu. Shell commands start there, and `read` / `write` / `list` stay inside it (plus attachments and skills). Defaults to the last folder used, else `~`.
 - **Loop detection**: when the agent repeats the same tool calls with the same results (one call, or a cycle like A → B → A → B), it's told it is in a loop and asked to change approach; if it keeps going, the calls are blocked and then the run is stopped.
+- **Rich UI replies** in [OpenUI Lang](https://www.openui.com/docs/openui-lang/overview): the agent can answer with cards, stat tiles, tables, tabs, bar / line / donut charts and forms, rendered natively as they stream. Buttons and forms send their values back to the agent. Turn it off in Settings → Behavior.
+- **Conversation search** in the drawer: matches titles and message text (case- and accent-insensitive) and shows the matching snippet.
 - **MCP servers** from `~/.agent/mcp.json`, in the Claude Desktop `{"mcpServers": {...}}` format (local commands over stdio, or remote servers over HTTP / SSE).
 - **Skills** from `~/.agent/skills/<name>/SKILL.md`; `~/.claude/skills` is read too.
 - Runs in a foreground service, so a reply keeps going when you switch apps.

@@ -27,6 +27,8 @@ public final class AgentPrefs {
     public static final String STT_LANGUAGE = "stt_language";
     /** Working directory last chosen; new conversations start in it. */
     public static final String LAST_WORK_DIR = "last_work_dir";
+    /** Teach the model OpenUI Lang so it can answer with native UI. */
+    public static final String OPENUI = "openui";
 
     public static final String DEFAULT_BASE_URL = "http://127.0.0.1:8080/v1";
     public static final String DEFAULT_MODEL = "Qwen3.8-27B-coding";
