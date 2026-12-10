@@ -99,6 +99,10 @@ public final class AgentService extends Service {
         default void onToolResult(String toolCallId, String toolName, String result) {
         }
 
+        /** A tool showed the model an image, saved as a JPEG at {@code path} (see {@link AgentConversations#seenImagesDir}). */
+        default void onToolImage(String toolCallId, String toolName, String path) {
+        }
+
         default void onComplete(String finalContent) {
         }
 
@@ -612,6 +616,15 @@ public final class AgentService extends Service {
                 }
 
                 @Override
+                public void onToolImage(String toolCallId, String toolName, String dataUrl) {
+                    String path = AgentConversations.saveSeenImage(AgentService.this, dataUrl);
+                    Callback callback = mCallback;
+                    if (path != null && callback != null) {
+                        callback.onToolImage(toolCallId, toolName, path);
+                    }
+                }
+
+                @Override
                 public void onToolResult(String toolCallId, String toolName, String result) {
                     Callback callback = mCallback;
                     if (callback != null) {
@@ -796,13 +809,22 @@ public final class AgentService extends Service {
                 mSessions.put(id, session);
             }
         }
-        return new AgentEngine(
+        AgentEngine engine = new AgentEngine(
                 config,
                 new OpenAiClient(httpClient, config),
                 registry,
                 new ProcessCommandRunner(termuxShellPath(), shellEnv()),
                 this::askPermission,
                 session);
+        // Image files the agent reads are downsized like attachments (photos can be 10 MB+).
+        engine.setImageLoader(file -> {
+            try {
+                return AgentAttachments.dataUrl(file.getAbsolutePath());
+            } catch (java.io.IOException | RuntimeException | OutOfMemoryError e) {
+                return null;
+            }
+        });
+        return engine;
     }
 
     private PermissionDecision askPermission(ToolCall call, JsonObject args) {

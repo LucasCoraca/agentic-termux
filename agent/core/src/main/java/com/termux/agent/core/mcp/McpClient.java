@@ -168,14 +168,24 @@ public final class McpClient implements Closeable {
 
     /** Calls a tool and renders its content blocks as text. Tool-level errors start with "Error:". */
     public String callTool(String tool, JsonObject args, long timeoutMs, BooleanSupplier abort) throws IOException {
+        return callTool(tool, args, timeoutMs, abort, null);
+    }
+
+    /** Like {@link #callTool(String, JsonObject, long, BooleanSupplier)}; images go to {@code images} as data: URLs. */
+    public String callTool(String tool, JsonObject args, long timeoutMs, BooleanSupplier abort,
+                           java.util.function.Consumer<String> images) throws IOException {
         JsonObject params = new JsonObject();
         params.addProperty("name", tool);
         params.add("arguments", args == null ? new JsonObject() : args);
         JsonObject result = request("tools/call", params, timeoutMs, abort);
-        return renderResult(result);
+        return renderResult(result, images);
     }
 
     static String renderResult(JsonObject result) {
+        return renderResult(result, null);
+    }
+
+    static String renderResult(JsonObject result, java.util.function.Consumer<String> images) {
         StringBuilder sb = new StringBuilder();
         JsonElement content = result.get("content");
         if (content != null && content.isJsonArray()) {
@@ -193,6 +203,13 @@ public final class McpClient implements Closeable {
                         sb.append(block.has("text") ? block.get("text").getAsString() : "");
                         break;
                     case "image":
+                        if (images != null && block.has("data") && block.get("data").isJsonPrimitive()) {
+                            String mime = block.has("mimeType") ? block.get("mimeType").getAsString() : "image/png";
+                            images.accept("data:" + mime + ";base64," + block.get("data").getAsString());
+                            sb.append("[image attached]");
+                            break;
+                        }
+                        // fall through
                     case "audio":
                         sb.append('[').append(type).append(' ')
                                 .append(block.has("mimeType") ? block.get("mimeType").getAsString() : "")

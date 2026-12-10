@@ -31,6 +31,8 @@ public final class AgentConversations {
         public String args = "";
         /** User messages: paths of attached files (under ~/attachments). */
         public final List<String> attachments = new ArrayList<>();
+        /** Tool items: images the tool showed the model (JPEGs in {@link #seenImagesDir}). */
+        public final List<String> images = new ArrayList<>();
     }
 
     public static final class Conversation {
@@ -135,6 +137,95 @@ public final class AgentConversations {
         }
     }
 
+    /** Where copies of the images tools showed the model are kept, for the chat's thumbnails. */
+    public static File seenImagesDir(Context context) {
+        return new File(context.getFilesDir(), "agent_seen");
+    }
+
+    /** Saves a data: URL image as a JPEG (longest edge at most 1280px); its path, or null. */
+    public static String saveSeenImage(Context context, String dataUrl) {
+        int comma = dataUrl == null ? -1 : dataUrl.indexOf(',');
+        if (comma < 0 || !dataUrl.startsWith("data:")) {
+            return null;
+        }
+        try {
+            byte[] bytes = android.util.Base64.decode(dataUrl.substring(comma + 1), android.util.Base64.DEFAULT);
+            android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return null;
+            }
+            android.graphics.BitmapFactory.Options opts = new android.graphics.BitmapFactory.Options();
+            opts.inSampleSize = 1;
+            while (Math.max(bounds.outWidth, bounds.outHeight) / (opts.inSampleSize * 2) >= 1280) {
+                opts.inSampleSize *= 2;
+            }
+            android.graphics.Bitmap bitmap = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+            if (bitmap == null) {
+                return null;
+            }
+            int edge = Math.max(bitmap.getWidth(), bitmap.getHeight());
+            if (edge > 1280) {
+                float scale = 1280f / edge;
+                android.graphics.Bitmap scaled = android.graphics.Bitmap.createScaledBitmap(bitmap,
+                        Math.max(1, Math.round(bitmap.getWidth() * scale)), Math.max(1, Math.round(bitmap.getHeight() * scale)), true);
+                bitmap.recycle();
+                bitmap = scaled;
+            }
+            if (bitmap.hasAlpha()) {
+                android.graphics.Bitmap flat = android.graphics.Bitmap.createBitmap(bitmap.getWidth(), bitmap.getHeight(),
+                        android.graphics.Bitmap.Config.ARGB_8888);
+                android.graphics.Canvas canvas = new android.graphics.Canvas(flat);
+                canvas.drawColor(android.graphics.Color.WHITE);
+                canvas.drawBitmap(bitmap, 0, 0, null);
+                bitmap.recycle();
+                bitmap = flat;
+            }
+            File dir = seenImagesDir(context);
+            if (!dir.isDirectory() && !dir.mkdirs()) {
+                return null;
+            }
+            File file = new File(dir, UUID.randomUUID().toString() + ".jpg");
+            try (FileOutputStream out = new FileOutputStream(file)) {
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, out);
+            } finally {
+                bitmap.recycle();
+            }
+            return file.getAbsolutePath();
+        } catch (Exception | OutOfMemoryError e) {
+            return null;
+        }
+    }
+
+    /** The saved images the conversations refer to (call on the thread that changes them). */
+    public static java.util.Set<String> seenImages(List<Conversation> conversations) {
+        java.util.Set<String> used = new java.util.HashSet<>();
+        for (Conversation c : conversations) {
+            for (Item item : c.items) {
+                used.addAll(item.images);
+            }
+        }
+        return used;
+    }
+
+    /**
+     * Deletes saved images no conversation refers to any more (deleted conversations, rolled
+     * back messages). Only files older than a day, so a running reply's new images are safe.
+     */
+    public static void pruneSeenImages(Context context, java.util.Set<String> used) {
+        File[] files = seenImagesDir(context).listFiles();
+        if (files == null || files.length == 0) {
+            return;
+        }
+        long cutoff = System.currentTimeMillis() - 24L * 60 * 60 * 1000;
+        for (File f : files) {
+            if (!used.contains(f.getAbsolutePath()) && f.lastModified() < cutoff) {
+                f.delete();
+            }
+        }
+    }
+
     private static File fileFor(Context context) {
         return new File(context.getFilesDir(), "agent_conversations.json");
     }
@@ -204,6 +295,15 @@ public final class AgentConversations {
         item.status = object.optString("status", "");
         item.callId = object.optString("call_id", "");
         item.args = object.optString("args", "");
+        org.json.JSONArray images = object.optJSONArray("images");
+        if (images != null) {
+            for (int i = 0; i < images.length(); i++) {
+                String path = images.optString(i, "");
+                if (!path.isEmpty()) {
+                    item.images.add(path);
+                }
+            }
+        }
         org.json.JSONArray attachments = object.optJSONArray("attachments");
         if (attachments != null) {
             for (int i = 0; i < attachments.length(); i++) {
@@ -221,6 +321,9 @@ public final class AgentConversations {
         object.put("type", item.type);
         if (!item.content.isEmpty()) {
             object.put("content", item.content);
+        }
+        if (!item.images.isEmpty()) {
+            object.put("images", new org.json.JSONArray(item.images));
         }
         if (!item.attachments.isEmpty()) {
             object.put("attachments", new org.json.JSONArray(item.attachments));

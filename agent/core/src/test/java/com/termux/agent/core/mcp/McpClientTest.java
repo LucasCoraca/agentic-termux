@@ -205,4 +205,15 @@ class McpClientTest {
         }
         return new String(out.toByteArray(), StandardCharsets.UTF_8);
     }
+
+    @Test
+    public void imageContentGoesToTheModel() {
+        com.google.gson.JsonObject result = com.google.gson.JsonParser.parseString(
+                "{\"content\":[{\"type\":\"text\",\"text\":\"page\"},{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"AAA=\"}]}")
+                .getAsJsonObject();
+        java.util.List<String> images = new java.util.ArrayList<>();
+        assertEquals("page\n[image attached]", McpClient.renderResult(result, images::add));
+        assertEquals(java.util.Collections.singletonList("data:image/png;base64,AAA="), images);
+        assertEquals("page\n[image image/png omitted]", McpClient.renderResult(result));
+    }
 }

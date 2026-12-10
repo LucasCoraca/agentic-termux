@@ -95,7 +95,8 @@ public final class McpTool implements Tool {
             }
         }
         try {
-            return client.callTool(remoteName, clean, CALL_TIMEOUT_MS, context == null ? null : context.abort());
+            return client.callTool(remoteName, clean, CALL_TIMEOUT_MS, context == null ? null : context.abort(),
+                    context != null && context.vision() ? context::attachImage : null);
         } catch (java.io.IOException e) {
             return "Error: MCP call to " + client.name() + "/" + remoteName + " failed: " + e.getMessage();
         }

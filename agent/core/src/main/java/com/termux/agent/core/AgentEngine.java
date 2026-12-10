@@ -68,6 +68,13 @@ public final class AgentEngine {
         this.session = session == null ? new Session() : session;
     }
 
+    private java.util.function.Function<java.io.File, String> imageLoader;
+
+    /** How tools turn image files into data: URLs (the app downsizes them); null sends files as is. */
+    public void setImageLoader(java.util.function.Function<java.io.File, String> loader) {
+        this.imageLoader = loader;
+    }
+
     public Session session() {
         return session;
     }
@@ -423,7 +430,9 @@ public final class AgentEngine {
                         synchronized (stepImages) {
                             stepImages.add(image);
                         }
-                    });
+                        listener.onToolImage(call.id(), call.name(), image);
+                    })
+                    .withImageLoader(imageLoader);
             return tool.execute(args, context);
         } catch (Exception e) {
             return "Error: " + e.getClass().getSimpleName() + ": " + e.getMessage();

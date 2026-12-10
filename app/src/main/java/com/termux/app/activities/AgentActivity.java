@@ -327,6 +327,17 @@ public final class AgentActivity extends AppCompatActivity {
         }
 
         @Override
+        public void onToolImage(String toolCallId, String toolName, String path) {
+            mMainHandler.post(() -> {
+                AgentConversations.Item item = mToolItems.get(toolCallId);
+                if (item != null) {
+                    item.images.add(path);
+                }
+                addToolImage(mToolCards.get(toolCallId), path);
+            });
+        }
+
+        @Override
         public void onRetry(int attempt, int maxAttempts, long delayMs, String reason) {
             mMainHandler.post(() -> {
                 // The failed attempt's partial reply is streamed again by the retry.
@@ -1578,6 +1589,8 @@ public final class AgentActivity extends AppCompatActivity {
     private void loadConversations() {
         mConversations.clear();
         mConversations.addAll(AgentConversations.load(this));
+        final java.util.Set<String> seen = AgentConversations.seenImages(mConversations);
+        mAttachExecutor.execute(() -> AgentConversations.pruneSeenImages(this, seen));
         if (mConversations.isEmpty()) {
             mConversation = AgentConversations.create();
             mConversation.workDir = AgentPrefs.newConversationWorkDir(this);
@@ -1947,6 +1960,84 @@ public final class AgentActivity extends AppCompatActivity {
         if (!TextUtils.isEmpty(item.result)) {
             finishToolCardNow(id, item.name, item.result);
         }
+        for (String path : item.images) {
+            addToolImage(view, path);
+        }
+    }
+
+    /**
+     * Shows a miniature of an image a tool showed the model (a screenshot, an image file it
+     * read) under the tool's row; tapping it opens the image full screen.
+     */
+    private void addToolImage(View card, String path) {
+        if (!(card instanceof LinearLayout)) {
+            return;
+        }
+        LinearLayout root = (LinearLayout) card;
+        LinearLayout row = root.findViewWithTag("tool-images");
+        if (row == null) {
+            android.widget.HorizontalScrollView scroll = new android.widget.HorizontalScrollView(this);
+            scroll.setHorizontalScrollBarEnabled(false);
+            row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setTag("tool-images");
+            scroll.addView(row);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            // Under the tool name (past the 16dp icon), above the collapsible details.
+            lp.setMargins(dp(28), dp(2), 0, dp(6));
+            root.addView(scroll, 1, lp);
+        }
+        ImageView image = new ImageView(this);
+        image.setBackgroundResource(R.drawable.agent_bg_attachment);
+        image.setClipToOutline(true);
+        image.setPadding(dp(1), dp(1), dp(1), dp(1));
+        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        image.setContentDescription(getString(R.string.agent_tool_image));
+        final int height = dp(88);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(88), height);
+        lp.setMarginEnd(dp(8));
+        row.addView(image, lp);
+        image.setOnClickListener(v -> showImageViewer(path));
+        mAttachExecutor.execute(() -> {
+            android.graphics.Bitmap bitmap = AgentAttachments.decode(path, height * 3);
+            mMainHandler.post(() -> {
+                if (bitmap == null) {
+                    image.setImageResource(R.drawable.ic_oc_file);
+                    image.setScaleType(ImageView.ScaleType.CENTER);
+                    return;
+                }
+                // Keep the picture's shape: wide screenshots get a wide tile (up to 2:1), tall ones a narrow one.
+                float ratio = Math.max(0.5f, Math.min(2f, bitmap.getWidth() / (float) bitmap.getHeight()));
+                ViewGroup.LayoutParams p = image.getLayoutParams();
+                p.width = Math.round(height * ratio);
+                image.setLayoutParams(p);
+                image.setImageBitmap(bitmap);
+            });
+        });
+    }
+
+    /** The image full screen on black; tap or Back closes it. */
+    private void showImageViewer(String path) {
+        android.app.Dialog dialog = new android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        ImageView image = new ImageView(this);
+        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        image.setBackgroundColor(android.graphics.Color.BLACK);
+        image.setContentDescription(getString(R.string.agent_tool_image));
+        image.setOnClickListener(v -> dialog.dismiss());
+        dialog.setContentView(image);
+        dialog.show();
+        int edge = Math.max(getResources().getDisplayMetrics().widthPixels, getResources().getDisplayMetrics().heightPixels);
+        mAttachExecutor.execute(() -> {
+            android.graphics.Bitmap bitmap = AgentAttachments.decode(path, edge);
+            mMainHandler.post(() -> {
+                if (bitmap != null) {
+                    image.setImageBitmap(bitmap);
+                } else {
+                    dialog.dismiss();
+                }
+            });
+        });
     }
 
     private void appendAssistantDelta(final String delta) {

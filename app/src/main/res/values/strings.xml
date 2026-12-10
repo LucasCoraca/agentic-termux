@@ -552,4 +552,5 @@
     <string name="agent_rollback_done">Rolled back: edit the message and send it again</string>
     <string name="agent_speed_live">≈ %1$.0f tok/s</string>
     <string name="agent_speed_exact">%1$.1f tok/s</string>
+    <string name="agent_tool_image">Image the agent saw</string>
 </resources>

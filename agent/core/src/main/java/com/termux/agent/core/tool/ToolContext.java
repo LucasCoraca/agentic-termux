@@ -14,6 +14,8 @@ public final class ToolContext {
     private final BooleanSupplier abort;
     private boolean vision;
     private Consumer<String> imageSink;
+    private java.util.function.Function<java.io.File, String> imageLoader;
+    private static final long MAX_RAW_IMAGE = 8L * 1024 * 1024;
 
     public ToolContext(String workingDir, CommandRunner commandRunner) {
         this(workingDir, commandRunner, null, null);
@@ -62,6 +64,26 @@ public final class ToolContext {
         this.vision = vision;
         this.imageSink = sink;
         return this;
+    }
+
+    /** Turns an image file into a data: URL sized for the model; null to send the file as is. */
+    public ToolContext withImageLoader(java.util.function.Function<java.io.File, String> loader) {
+        this.imageLoader = loader;
+        return this;
+    }
+
+    /** The image as a data: URL (via the app's loader when there is one: it downsizes photos). */
+    public String loadImage(java.io.File file) throws java.io.IOException {
+        if (imageLoader != null) {
+            String url = imageLoader.apply(file);
+            if (url == null) throw new java.io.IOException("not a readable image");
+            return url;
+        }
+        if (file.length() > MAX_RAW_IMAGE) throw new java.io.IOException("image too large (" + file.length() / 1024 + " KB)");
+        String name = file.getName().toLowerCase(java.util.Locale.ROOT);
+        String mime = name.endsWith(".png") ? "image/png" : name.endsWith(".gif") ? "image/gif"
+                : name.endsWith(".webp") ? "image/webp" : name.endsWith(".bmp") ? "image/bmp" : "image/jpeg";
+        return "data:" + mime + ";base64," + java.util.Base64.getEncoder().encodeToString(java.nio.file.Files.readAllBytes(file.toPath()));
     }
 
     /** Whether the model can see images; without it, {@link #attachImage} is a no-op. */

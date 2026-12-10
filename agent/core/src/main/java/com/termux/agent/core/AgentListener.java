@@ -26,6 +26,10 @@ public interface AgentListener {
     default void onToolResult(String toolCallId, String toolName, String result) {
     }
 
+    /** A tool showed the model an image (a data: URL), such as a screenshot or an image file. */
+    default void onToolImage(String toolCallId, String toolName, String dataUrl) {
+    }
+
     default void onCommandOutput(String toolCallId, String toolName, String delta) {
     }
 
