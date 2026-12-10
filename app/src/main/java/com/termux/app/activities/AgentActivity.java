@@ -1308,7 +1308,7 @@ public final class AgentActivity extends AppCompatActivity {
         }
         mFilesPanel.setRoot(AgentPrefs.workDir(this, mConversation == null ? null : mConversation.workDir));
         if (target != null) {
-            mFilesPanel.openFile(target, line);
+            mFilesPanel.openFileFromOutside(target, line);
         } else {
             mFilesPanel.refresh();
         }

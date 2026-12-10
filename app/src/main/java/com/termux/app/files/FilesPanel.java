@@ -108,6 +108,8 @@ public final class FilesPanel extends LinearLayout {
     private File mFile;
     private int mLine;
     private boolean mShowSource;
+    /** The file opened from outside; back from its preview leaves the browser. */
+    private File mReturnFile;
     /** Bumped on every navigation; late background results for older ones are dropped. */
     private int mListGeneration;
     private int mGeneration;
@@ -127,7 +129,11 @@ public final class FilesPanel extends LinearLayout {
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setMinimumHeight(dp(56));
         bar.setPadding(dp(4), 0, dp(4), 0);
-        mBack = iconButton(R.drawable.ic_oc_back, R.string.agent_files_back, v -> back());
+        mBack = iconButton(R.drawable.ic_oc_back, R.string.agent_files_back, v -> {
+            if (!back()) {
+                mHost.onClose();
+            }
+        });
         bar.addView(mBack);
         LinearLayout titles = new LinearLayout(context);
         titles.setOrientation(VERTICAL);
@@ -242,8 +248,18 @@ public final class FilesPanel extends LinearLayout {
         });
     }
 
+    /**
+     * Previews a file opened from outside the browser (a link or miniature in the chat): back
+     * from it closes the browser instead of showing its folder.
+     */
+    public void openFileFromOutside(File file, int line) {
+        openFile(file, line);
+        mReturnFile = file.isDirectory() ? null : file;
+    }
+
     /** Previews {@code file} (a folder is listed), scrolled to {@code line} when above 0. */
     public void openFile(File file, int line) {
+        mReturnFile = null;
         if (file.isDirectory()) {
             showDir(file);
             return;
@@ -260,6 +276,14 @@ public final class FilesPanel extends LinearLayout {
 
     /** Back: leaves the preview, then goes up to the working directory. False when at the top. */
     public boolean back() {
+        if (mFile != null && mFile.equals(mReturnFile)) {
+            mReturnFile = null;
+            closePreviewQuietly();
+            mList.setVisibility(VISIBLE);
+            mEmpty.setVisibility(mAdapter.getCount() == 0 ? VISIBLE : GONE);
+            updateBar();
+            return false;
+        }
         if (mFile != null) {
             closePreviewQuietly();
             mGeneration++;
