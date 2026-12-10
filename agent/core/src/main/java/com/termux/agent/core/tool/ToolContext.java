@@ -15,6 +15,7 @@ public final class ToolContext {
     private boolean vision;
     private Consumer<String> imageSink;
     private java.util.function.Function<java.io.File, String> imageLoader;
+    private PdfPages pdfPages;
     private static final long MAX_RAW_IMAGE = 8L * 1024 * 1024;
 
     public ToolContext(String workingDir, CommandRunner commandRunner) {
@@ -64,6 +65,17 @@ public final class ToolContext {
         this.vision = vision;
         this.imageSink = sink;
         return this;
+    }
+
+    /** Lets read show a PDF's pages to the model as images. */
+    public ToolContext withPdfPages(PdfPages pages) {
+        this.pdfPages = pages;
+        return this;
+    }
+
+    /** Null when PDF pages can't be drawn here. */
+    public PdfPages pdfPages() {
+        return pdfPages;
     }
 
     /** Turns an image file into a data: URL sized for the model; null to send the file as is. */

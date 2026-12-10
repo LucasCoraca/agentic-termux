@@ -75,6 +75,13 @@ public final class AgentEngine {
         this.imageLoader = loader;
     }
 
+    private com.termux.agent.core.tool.PdfPages pdfPages;
+
+    /** How read draws PDF pages for models with image input; null if it can't. */
+    public void setPdfPages(com.termux.agent.core.tool.PdfPages pages) {
+        this.pdfPages = pages;
+    }
+
     public Session session() {
         return session;
     }
@@ -432,7 +439,8 @@ public final class AgentEngine {
                         }
                         listener.onToolImage(call.id(), call.name(), image);
                     })
-                    .withImageLoader(imageLoader);
+                    .withImageLoader(imageLoader)
+                    .withPdfPages(pdfPages);
             return tool.execute(args, context);
         } catch (Exception e) {
             return "Error: " + e.getClass().getSimpleName() + ": " + e.getMessage();

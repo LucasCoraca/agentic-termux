@@ -824,6 +824,17 @@ public final class AgentService extends Service {
                 return null;
             }
         });
+        engine.setPdfPages(new com.termux.agent.core.tool.PdfPages() {
+            @Override
+            public int count(java.io.File pdf) throws java.io.IOException {
+                return AgentDocThumbs.pdfPageCount(pdf);
+            }
+
+            @Override
+            public String render(java.io.File pdf, int page) throws java.io.IOException {
+                return AgentDocThumbs.pdfPageDataUrl(pdf, page);
+            }
+        });
         return engine;
     }
 

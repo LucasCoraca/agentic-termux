@@ -1963,6 +1963,7 @@ public final class AgentActivity extends AppCompatActivity {
         for (String path : item.images) {
             addToolImage(view, path);
         }
+        addDocumentThumb(view, item);
     }
 
     /**
@@ -1970,6 +1971,45 @@ public final class AgentActivity extends AppCompatActivity {
      * read) under the tool's row; tapping it opens the image full screen.
      */
     private void addToolImage(View card, String path) {
+        addToolThumb(card, () -> AgentAttachments.decode(path, dp(88) * 3), () -> showImageViewer(path),
+                getString(R.string.agent_tool_image));
+    }
+
+    /**
+     * A miniature of a PDF, Word, Excel or PowerPoint file the agent read, unless the model
+     * already saw its pages as images; tapping it opens the file in the file browser.
+     */
+    private void addDocumentThumb(View card, AgentConversations.Item item) {
+        if (card == null || item == null || !"read".equals(item.name) || !item.images.isEmpty()
+                || "error".equals(item.status) || TextUtils.isEmpty(item.args)) {
+            return;
+        }
+        String path;
+        try {
+            path = new org.json.JSONObject(item.args).optString("path", "");
+        } catch (org.json.JSONException e) {
+            return;
+        }
+        if (path.isEmpty() || !com.termux.app.AgentDocThumbs.supports(path)) {
+            return;
+        }
+        java.io.File file;
+        if (path.startsWith("~/")) {
+            file = new java.io.File(com.termux.shared.termux.TermuxConstants.TERMUX_HOME_DIR_PATH, path.substring(2));
+        } else if (path.startsWith("/")) {
+            file = new java.io.File(path);
+        } else {
+            file = new java.io.File(currentWorkDir(), path);
+        }
+        addToolThumb(card, () -> file.isFile() ? com.termux.app.AgentDocThumbs.thumbnail(file, dp(88) * 3) : null,
+                () -> showFiles(file, 0), file.getName());
+    }
+
+    private interface BitmapSource {
+        android.graphics.Bitmap load();
+    }
+
+    private void addToolThumb(View card, BitmapSource source, Runnable onTap, String description) {
         if (!(card instanceof LinearLayout)) {
             return;
         }
@@ -1993,18 +2033,21 @@ public final class AgentActivity extends AppCompatActivity {
         image.setClipToOutline(true);
         image.setPadding(dp(1), dp(1), dp(1), dp(1));
         image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        image.setContentDescription(getString(R.string.agent_tool_image));
+        image.setContentDescription(description);
         final int height = dp(88);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(88), height);
         lp.setMarginEnd(dp(8));
         row.addView(image, lp);
-        image.setOnClickListener(v -> showImageViewer(path));
+        image.setOnClickListener(v -> onTap.run());
+        final LinearLayout parentRow = row;
         mAttachExecutor.execute(() -> {
-            android.graphics.Bitmap bitmap = AgentAttachments.decode(path, height * 3);
+            android.graphics.Bitmap bitmap = source.load();
             mMainHandler.post(() -> {
                 if (bitmap == null) {
-                    image.setImageResource(R.drawable.ic_oc_file);
-                    image.setScaleType(ImageView.ScaleType.CENTER);
+                    parentRow.removeView(image);
+                    if (parentRow.getChildCount() == 0) {
+                        root.removeView((View) parentRow.getParent());
+                    }
                     return;
                 }
                 // Keep the picture's shape: wide screenshots get a wide tile (up to 2:1), tall ones a narrow one.
@@ -3132,6 +3175,7 @@ public final class AgentActivity extends AppCompatActivity {
         if (item != null) {
             item.result = result == null ? "" : truncate(result, MAX_PERSISTED_TOOL_CHARS);
             item.status = error ? "error" : "done";
+            addDocumentThumb(mToolCards.get(id), item);
         }
     }
 
