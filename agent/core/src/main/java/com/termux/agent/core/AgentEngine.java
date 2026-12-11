@@ -242,6 +242,19 @@ public final class AgentEngine {
                 if (cancelled.get()) {
                     return stopCancelled(safeListener);
                 }
+                int batchEnd = i;
+                while (batchEnd < calls.size() && com.termux.agent.core.tool.AgentTool.NAME.equals(calls.get(batchEnd).name())) {
+                    batchEnd++;
+                }
+                if (batchEnd - i >= 2) {
+                    // Sub-agents asked for in the same response work at the same time.
+                    String stopped = runSubAgentsTogether(calls, i, batchEnd, loops, safeListener);
+                    if (stopped != null) {
+                        return stopped;
+                    }
+                    i = batchEnd - 1;
+                    continue;
+                }
                 safeListener.onToolCallArgsComplete(call.id(), call.name(), call.arguments());
                 String key = LoopDetector.key(call.name(), call.arguments());
                 LoopDetector.Verdict verdict = loops.check(key);
@@ -267,6 +280,73 @@ public final class AgentEngine {
         session.add(Message.assistant(stopped, null));
         safeListener.onComplete(stopped);
         return stopped;
+    }
+
+    /**
+     * Runs calls {@code from..to-1} (all sub-agents) at once, each on its own thread, then records
+     * their results in order. Returns the run's final text if it had to stop, else null.
+     */
+    private String runSubAgentsTogether(List<ToolCall> calls, int from, int to, LoopDetector loops, AgentListener listener) {
+        int n = to - from;
+        String[] keys = new String[n];
+        final String[] results = new String[n];
+        for (int k = 0; k < n; k++) {
+            ToolCall call = calls.get(from + k);
+            listener.onToolCallArgsComplete(call.id(), call.name(), call.arguments());
+            keys[k] = LoopDetector.key(call.name(), call.arguments());
+            LoopDetector.Verdict verdict = loops.check(keys[k]);
+            if (verdict == LoopDetector.Verdict.STOP) {
+                return stopLooping(calls, from, listener);
+            }
+            if (verdict == LoopDetector.Verdict.BLOCK) {
+                results[k] = loops.blockedMessage();
+                keys[k] = null;
+            }
+        }
+        List<Thread> threads = new ArrayList<>();
+        for (int k = 0; k < n; k++) {
+            if (results[k] != null) {
+                continue;
+            }
+            final int index = k;
+            final ToolCall call = calls.get(from + k);
+            Thread t = new Thread(() -> {
+                try {
+                    results[index] = executeTool(call, listener);
+                } catch (RuntimeException e) {
+                    results[index] = "Error: " + e.getClass().getSimpleName() + ": " + e.getMessage();
+                }
+            }, "sub-agent-" + (k + 1));
+            threads.add(t);
+            t.start();
+        }
+        for (Thread t : threads) {
+            try {
+                t.join();
+            } catch (InterruptedException e) {
+                // Stop everything; the sub-agents see the cancel and end quickly.
+                cancelled.set(true);
+                Thread.currentThread().interrupt();
+                try {
+                    t.join(5000);
+                } catch (InterruptedException ignored) {
+                    // Give up waiting.
+                }
+            }
+        }
+        for (int k = 0; k < n; k++) {
+            ToolCall call = calls.get(from + k);
+            String result = results[k] == null ? "Error: the sub-agent did not finish" : results[k];
+            if (keys[k] != null) {
+                String warning = loops.record(keys[k], call.name(), result);
+                if (warning != null) {
+                    result += warning;
+                }
+            }
+            session.add(Message.toolResult(call.id(), result));
+            listener.onToolResult(call.id(), call.name(), result);
+        }
+        return null;
     }
 
     /** Compacts the conversation on request (e.g. a "/compact" command). */

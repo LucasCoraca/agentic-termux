@@ -379,7 +379,8 @@ public final class AgentActivity extends AppCompatActivity {
 
         @Override
         public void onPermissionRequest(ToolCall call, JsonObject args, AgentService.PermissionCallback permissionCallback) {
-            showPermissionDialog(call, args, permissionCallback);
+            // Called on the asking agent's thread: a sub-agent's prompt says which one it is.
+            showPermissionDialog(call, args, permissionCallback, com.termux.agent.core.tool.AgentTool.currentTitle());
         }
 
         @Override
@@ -871,7 +872,10 @@ public final class AgentActivity extends AppCompatActivity {
         mSpeechFeeder = null;
         AgentService service = AgentService.getInstance();
         if (service != null) {
-            service.stop();
+            service.stop(); // Drops prompts still queued (sub-agents running together)...
+        }
+        if (mPendingPermission != null) {
+            answerPermission(false, false); // ...and refuses the one on screen, so nothing waits on it.
         }
     }
 
@@ -1658,7 +1662,8 @@ public final class AgentActivity extends AppCompatActivity {
         return new SimpleDateFormat("MMM d, yyyy", Locale.US).format(new Date(timestamp));
     }
 
-    private void showPermissionDialog(final ToolCall call, final JsonObject args, final AgentService.PermissionCallback permissionCallback) {
+    private void showPermissionDialog(final ToolCall call, final JsonObject args,
+                                      final AgentService.PermissionCallback permissionCallback, final String subAgent) {
         mMainHandler.post(() -> {
             if (isFinishing() || isDestroyed()) {
                 permissionCallback.deny();
@@ -1669,7 +1674,9 @@ public final class AgentActivity extends AppCompatActivity {
                 previous.deny();
             }
             mPendingPermission = permissionCallback;
-            mPermissionTitle.setText(getString(R.string.agent_permission_request, toolLabel(call.name())));
+            String title = getString(R.string.agent_permission_request, toolLabel(call.name()));
+            mPermissionTitle.setText(TextUtils.isEmpty(subAgent) ? title
+                    : getString(R.string.agent_permission_request_sub, title, subAgent));
             String command = args != null && args.has("command") && args.get("command").isJsonPrimitive()
                     ? args.get("command").getAsString() : null;
             mPermissionSummary.setText(command != null ? command : permissionMessage(call, args));

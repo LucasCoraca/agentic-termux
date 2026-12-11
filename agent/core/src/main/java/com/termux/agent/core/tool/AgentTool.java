@@ -26,6 +26,12 @@ public final class AgentTool implements Tool {
             + "numbers), and anything left undone.";
 
     private final ToolSpec spec;
+    private static final ThreadLocal<String> CURRENT = new ThreadLocal<>();
+
+    /** The title of the sub-agent running on this thread (null for the main agent), for prompts. */
+    public static String currentTitle() {
+        return CURRENT.get();
+    }
 
     public AgentTool() {
         this.spec = new ToolSpec(NAME,
@@ -35,8 +41,8 @@ public final class AgentTool implements Tool {
                         + "(researching, searching many files, investigating a problem, a side task), so you "
                         + "get back just the result. It knows nothing of this conversation: put everything it "
                         + "needs in prompt (the goal, relevant paths and facts, constraints, and what to report). "
-                        + "It cannot ask you questions or start sub-agents itself. Several calls run one after "
-                        + "another.",
+                        + "It cannot ask you questions or start sub-agents itself. Several agent calls in the "
+                        + "same response run at the same time: to split independent work, ask for them together.",
                 parameters());
     }
 
@@ -101,10 +107,12 @@ public final class AgentTool implements Tool {
         String report;
         try {
             emit(out, "Sub-agent started\n");
+            CURRENT.set(title.isEmpty() ? "Sub-agent" : title);
             report = child.run(prompt, listener);
         } catch (RuntimeException e) {
             return "Error: the sub-agent failed: " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
         } finally {
+            CURRENT.remove();
             child.finishSubAgent();
             done.set(true);
             if (watcher != null) {

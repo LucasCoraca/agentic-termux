@@ -158,6 +158,7 @@
     <string name="agent_tool_denied">Denied</string>
     <string name="agent_permission_allow_once">Allow once</string>
     <string name="agent_permission_request">Allow %1$s?</string>
+    <string name="agent_permission_request_sub">%1$s · %2$s</string>
     <string name="agent_menu_context">Context · %1$s</string>
     <string name="agent_menu_compact">Compact context</string>
     <string name="agent_menu_clear">Clear conversation</string>

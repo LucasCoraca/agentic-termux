@@ -385,6 +385,7 @@ public final class AgentService extends Service {
     }
 
     public void stop() {
+        mStopCount.incrementAndGet();
         AgentEngine engine = mEngine;
         if (engine != null) {
             engine.cancel();
@@ -851,7 +852,45 @@ public final class AgentService extends Service {
         return engine;
     }
 
+    /** One permission prompt at a time: sub-agents running together wait their turn, in order. */
+    private final java.util.concurrent.locks.ReentrantLock mPermissionLock = new java.util.concurrent.locks.ReentrantLock(true);
+    /** Bumped by Stop, so prompts still queued are dropped instead of shown. */
+    private final java.util.concurrent.atomic.AtomicInteger mStopCount = new java.util.concurrent.atomic.AtomicInteger();
+
     private PermissionDecision askPermission(ToolCall call, JsonObject args) {
+        if (autoAllowed(call)) {
+            return PermissionDecision.allow();
+        }
+        int stops = mStopCount.get();
+        try {
+            mPermissionLock.lockInterruptibly();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return PermissionDecision.deny("interrupted");
+        }
+        try {
+            if (mStopCount.get() != stops) {
+                return PermissionDecision.deny("stopped by user");
+            }
+            // "Always allow" or the free mode may have been chosen while this one waited.
+            if (autoAllowed(call)) {
+                return PermissionDecision.allow();
+            }
+            return askPermissionNow(call, args);
+        } finally {
+            mPermissionLock.unlock();
+        }
+    }
+
+    private boolean autoAllowed(ToolCall call) {
+        return MODE_FREE.equals(mPermissionModes.get(mActiveConversationId))
+                || mAlwaysAllowedTools.contains(call.name())
+                || AgentExtensions.get(this).plugins().autoApproved(call.name())
+                || com.termux.agent.core.tool.AgentTool.NAME.equals(call.name())
+                || SkillTool.NAME.equals(call.name());
+    }
+
+    private PermissionDecision askPermissionNow(ToolCall call, JsonObject args) {
         if (MODE_FREE.equals(mPermissionModes.get(mActiveConversationId))) {
             return PermissionDecision.allow();
         }
