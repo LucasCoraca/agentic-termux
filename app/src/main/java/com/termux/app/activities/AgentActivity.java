@@ -3155,6 +3155,24 @@ public final class AgentActivity extends AppCompatActivity {
                 commandView.setText(path);
                 commandView.setVisibility(View.VISIBLE);
             }
+        } else if (com.termux.agent.core.tool.AgentTool.NAME.equals(name)) {
+            // A sub-agent: its task title, the instructions it got, and its steps as they happen.
+            String title = extractArg(args, "description");
+            String prompt = extractArg(args, "prompt");
+            if (commandView != null && !TextUtils.isEmpty(title)) {
+                commandView.setText(title);
+                commandView.setVisibility(View.VISIBLE);
+            }
+            if (detailView != null && !TextUtils.isEmpty(prompt)) {
+                detailView.setText(truncate(prompt, 2000));
+                detailView.setVisibility(View.VISIBLE);
+            }
+            if (outputView != null) {
+                outputView.setVisibility(View.VISIBLE);
+            }
+            if (outputScroll != null) {
+                outputScroll.setVisibility(View.VISIBLE);
+            }
         } else if ("browser".equals(name)) {
             String summary = browserSummary(args);
             if (commandView != null && !TextUtils.isEmpty(summary)) {
@@ -3377,6 +3395,8 @@ public final class AgentActivity extends AppCompatActivity {
                 return R.drawable.ic_oc_tool_api;
             case "skill":
                 return R.drawable.ic_oc_tool_todo;
+            case "agent":
+                return R.drawable.ic_oc_tool_agent;
             default:
                 return name != null && name.startsWith("mcp__") ? R.drawable.ic_oc_tool_api : R.drawable.ic_oc_tool_generic;
         }
@@ -3393,6 +3413,8 @@ public final class AgentActivity extends AppCompatActivity {
                 return "Termux API";
             case "skill":
                 return "Skill";
+            case "agent":
+                return "Sub-agent";
             default:
                 if (name.startsWith("mcp__")) {
                     // mcp__server__tool -> "server · tool"

@@ -777,6 +777,7 @@ public final class AgentService extends Service {
         registry.add(new WriteTool());
         registry.add(new ListTool());
         registry.add(new TermuxApiTool());
+        registry.add(new com.termux.agent.core.tool.AgentTool());
         if (AgentPrefs.get(this).getBoolean(AgentPrefs.BROWSER, true)) {
             registry.add(new com.termux.app.browser.BrowserTool(this));
         }
@@ -844,6 +845,9 @@ public final class AgentService extends Service {
         }
         if (mAlwaysAllowedTools.contains(call.name()) || AgentExtensions.get(this).plugins().autoApproved(call.name())) {
             return PermissionDecision.allow();
+        }
+        if (com.termux.agent.core.tool.AgentTool.NAME.equals(call.name())) {
+            return PermissionDecision.allow(); // Starting one runs nothing; its own calls still ask.
         }
         if (SkillTool.NAME.equals(call.name())) {
             return PermissionDecision.allow(); // Only reads the skill's instructions.

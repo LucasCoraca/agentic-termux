@@ -16,6 +16,7 @@ public final class ToolContext {
     private Consumer<String> imageSink;
     private java.util.function.Function<java.io.File, String> imageLoader;
     private PdfPages pdfPages;
+    private java.util.function.Supplier<com.termux.agent.core.AgentEngine> subAgents;
     private static final long MAX_RAW_IMAGE = 8L * 1024 * 1024;
 
     public ToolContext(String workingDir, CommandRunner commandRunner) {
@@ -71,6 +72,17 @@ public final class ToolContext {
     public ToolContext withPdfPages(PdfPages pages) {
         this.pdfPages = pages;
         return this;
+    }
+
+    /** Lets the agent tool start sub-agents (a fresh engine per call). */
+    public ToolContext withSubAgents(java.util.function.Supplier<com.termux.agent.core.AgentEngine> factory) {
+        this.subAgents = factory;
+        return this;
+    }
+
+    /** Null when sub-agents can't be started (inside a sub-agent, or in tests). */
+    public java.util.function.Supplier<com.termux.agent.core.AgentEngine> subAgents() {
+        return subAgents;
     }
 
     /** Null when PDF pages can't be drawn here. */

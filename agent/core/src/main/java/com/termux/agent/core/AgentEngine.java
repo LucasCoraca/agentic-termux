@@ -82,6 +82,26 @@ public final class AgentEngine {
         this.pdfPages = pages;
     }
 
+    /**
+     * A fresh engine for a sub-agent: the same model, tools (without the agent tool, so it can't
+     * start more), command runner and permission prompts, with its own empty session.
+     */
+    public AgentEngine newSubAgent() {
+        ToolRegistry tools = new ToolRegistry();
+        for (Tool tool : toolRegistry.tools()) {
+            if (!com.termux.agent.core.tool.AgentTool.NAME.equals(tool.spec().name())) {
+                tools.add(tool);
+            }
+        }
+        String prompt = config.systemPrompt() == null ? "" : config.systemPrompt().trim();
+        prompt = (prompt.isEmpty() ? "" : prompt + "\n\n") + com.termux.agent.core.tool.AgentTool.SUB_AGENT_PROMPT;
+        AgentEngine child = new AgentEngine(config.toBuilder().systemPrompt(prompt).build(),
+                llmClient, tools, commandRunner, permission, new Session());
+        child.imageLoader = imageLoader;
+        child.pdfPages = pdfPages;
+        return child;
+    }
+
     public Session session() {
         return session;
     }
@@ -440,7 +460,8 @@ public final class AgentEngine {
                         listener.onToolImage(call.id(), call.name(), image);
                     })
                     .withImageLoader(imageLoader)
-                    .withPdfPages(pdfPages);
+                    .withPdfPages(pdfPages)
+                    .withSubAgents(this::newSubAgent);
             return tool.execute(args, context);
         } catch (Exception e) {
             return "Error: " + e.getClass().getSimpleName() + ": " + e.getMessage();
