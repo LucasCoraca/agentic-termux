@@ -817,6 +817,18 @@ public final class AgentService extends Service {
                 new ProcessCommandRunner(termuxShellPath(), shellEnv()),
                 this::askPermission,
                 session);
+        // Each sub-agent gets its own browser, freed when it finishes.
+        engine.setSubAgentHooks(new AgentEngine.SubAgentHooks() {
+            @Override
+            public void onSubAgentStart(String id, String title) {
+                com.termux.app.browser.BrowserTool.subAgentStarted(id, title);
+            }
+
+            @Override
+            public void onSubAgentEnd(String id) {
+                com.termux.app.browser.BrowserTool.subAgentFinished(id);
+            }
+        });
         // Image files the agent reads are downsized like attachments (photos can be 10 MB+).
         engine.setImageLoader(file -> {
             try {

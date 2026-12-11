@@ -24,6 +24,7 @@ class SubAgentTest {
 
     private static final class EchoTool implements Tool {
         final List<String> seen = new ArrayList<>();
+        final List<String> agents = new ArrayList<>();
 
         @Override
         public ToolSpec spec() {
@@ -33,6 +34,7 @@ class SubAgentTest {
         @Override
         public String execute(JsonObject args, ToolContext context) {
             seen.add(args.get("text").getAsString());
+            agents.add(String.valueOf(context.agentId()));
             return "echoed " + args.get("text").getAsString();
         }
     }
@@ -61,6 +63,18 @@ class SubAgentTest {
         registry.add(new AgentTool());
         AgentEngine engine = new AgentEngine(AgentConfig.builder().maxSteps(5).systemPrompt("Main prompt").build(),
                 llm, registry, null, null);
+        List<String> hooks = new ArrayList<>();
+        engine.setSubAgentHooks(new AgentEngine.SubAgentHooks() {
+            @Override
+            public void onSubAgentStart(String id, String title) {
+                hooks.add("start " + id + " " + title);
+            }
+
+            @Override
+            public void onSubAgentEnd(String id) {
+                hooks.add("end " + id);
+            }
+        });
         StringBuilder output = new StringBuilder();
         String[] result = new String[1];
         String answer = engine.run("go", new AgentListener() {
@@ -79,6 +93,10 @@ class SubAgentTest {
 
         assertEquals("All done", answer);
         assertEquals(Collections.singletonList("hi"), echo.seen);
+        // The sub-agent's tools know which agent runs them, and the app hears it start and end.
+        String id = echo.agents.get(0);
+        assertTrue(id.startsWith("sub-"), id);
+        assertEquals(java.util.Arrays.asList("start " + id + " Count files", "end " + id), hooks);
         assertTrue(result[0].contains("Said hi once."), result[0]);
         assertTrue(output.toString().contains("• echo hi"), output.toString());
 

@@ -31,17 +31,23 @@ public final class BrowserPanel extends LinearLayout implements AgentBrowser.Lis
         void onFloat();
     }
 
-    private final AgentBrowser mBrowser;
+    /** The browser the screen shows; it changes when the user switches agents. */
+    private AgentBrowser browser() {
+        return AgentBrowser.get(getContext());
+    }
     private final Host mHost;
     private final EditText mAddress;
     private final View mProgress;
     private final FrameLayout mPage;
     private final TextView mActionLabel;
     private BrowserViewport mViewport;
+    /** One chip per agent browser (main, then sub-agents'), shown when there is more than one. */
+    private final android.widget.HorizontalScrollView mTabs;
+    private final LinearLayout mTabRow;
+    private String mTabsKey = "";
 
     public BrowserPanel(Context context, Host host) {
         super(context);
-        mBrowser = AgentBrowser.get(context);
         mHost = host;
         setOrientation(VERTICAL);
         setBackgroundColor(BrowserViewport.color(context, R.color.agent_background));
@@ -71,7 +77,7 @@ public final class BrowserPanel extends LinearLayout implements AgentBrowser.Lis
         mAddress.setOnEditorActionListener((v, actionId, event) -> {
             boolean enter = event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN;
             if (actionId == EditorInfo.IME_ACTION_GO || enter) {
-                mBrowser.userOpen(mAddress.getText().toString());
+                browser().userOpen(mAddress.getText().toString());
                 hideKeyboard();
                 mAddress.clearFocus();
                 return true;
@@ -87,10 +93,19 @@ public final class BrowserPanel extends LinearLayout implements AgentBrowser.Lis
         addressLp.setMarginStart(0);
         addressLp.setMarginEnd(BrowserViewport.dp(context, 4));
         bar.addView(mAddress, addressLp);
-        bar.addView(iconButton(context, R.drawable.ic_oc_refresh, R.string.agent_browser_reload, v -> mBrowser.userReload()));
+        bar.addView(iconButton(context, R.drawable.ic_oc_refresh, R.string.agent_browser_reload, v -> browser().userReload()));
         bar.addView(iconButton(context, R.drawable.ic_oc_float, R.string.agent_browser_float, v -> mHost.onFloat()));
         bar.addView(iconButton(context, R.drawable.ic_oc_close, R.string.agent_browser_close, v -> mHost.onClose()));
         addView(bar, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        mTabRow = new LinearLayout(context);
+        mTabRow.setOrientation(HORIZONTAL);
+        mTabRow.setPadding(BrowserViewport.dp(context, 12), 0, BrowserViewport.dp(context, 12), BrowserViewport.dp(context, 8));
+        mTabs = new android.widget.HorizontalScrollView(context);
+        mTabs.setHorizontalScrollBarEnabled(false);
+        mTabs.addView(mTabRow);
+        mTabs.setVisibility(View.GONE);
+        addView(mTabs, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         mProgress = new View(context);
         mProgress.setBackgroundColor(BrowserViewport.color(context, R.color.agent_series_1));
@@ -102,7 +117,7 @@ public final class BrowserPanel extends LinearLayout implements AgentBrowser.Lis
             protected void onSizeChanged(int w, int h, int oldw, int oldh) {
                 super.onSizeChanged(w, h, oldw, oldh);
                 // Make the page exactly fill this area (unless the agent chose a size).
-                post(() -> mBrowser.fitDefaultViewport(w, h));
+                post(() -> browser().fitDefaultViewport(w, h));
             }
         };
         mActionLabel = actionLabel(context);
@@ -135,7 +150,7 @@ public final class BrowserPanel extends LinearLayout implements AgentBrowser.Lis
     }
 
     public boolean focusAddressIfEmpty() {
-        if (mBrowser.hasPage()) {
+        if (browser().hasPage()) {
             return false;
         }
         mAddress.requestFocus();
@@ -149,26 +164,75 @@ public final class BrowserPanel extends LinearLayout implements AgentBrowser.Lis
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
-        mBrowser.addListener(this);
+        browser().addListener(this);
         onBrowserChanged();
     }
 
     @Override
     protected void onDetachedFromWindow() {
-        mBrowser.removeListener(this);
+        browser().removeListener(this);
         super.onDetachedFromWindow();
     }
 
     @Override
     public void onBrowserChanged() {
         if (!mAddress.hasFocus()) {
-            String url = mBrowser.url();
-            mAddress.setText(mBrowser.hasPage() ? url : "");
+            String url = browser().url();
+            mAddress.setText(browser().hasPage() ? url : "");
         }
-        boolean loading = mBrowser.loading() || mBrowser.progress() < 100;
+        boolean loading = browser().loading() || browser().progress() < 100;
         mProgress.setVisibility(loading ? View.VISIBLE : View.INVISIBLE);
-        mProgress.setScaleX(Math.max(0.05f, mBrowser.progress() / 100f));
-        showAction(mActionLabel, mBrowser.lastAction());
+        mProgress.setScaleX(Math.max(0.05f, browser().progress() / 100f));
+        showAction(mActionLabel, browser().lastAction());
+        updateTabs();
+    }
+
+    /** Chips to switch between the main agent's browser and each sub-agent's. */
+    private void updateTabs() {
+        java.util.List<AgentBrowser> all = AgentBrowser.switchable();
+        AgentBrowser shown = browser();
+        StringBuilder key = new StringBuilder();
+        if (all.size() > 1) {
+            for (AgentBrowser b : all) {
+                key.append(System.identityHashCode(b)).append(b == shown ? '*' : '-').append(b.ended() ? 'e' : 'r').append(';');
+            }
+        }
+        if (key.toString().equals(mTabsKey)) {
+            return;
+        }
+        mTabsKey = key.toString();
+        mTabRow.removeAllViews();
+        mTabs.setVisibility(all.size() > 1 ? View.VISIBLE : View.GONE);
+        if (all.size() < 2) {
+            return;
+        }
+        Context c = getContext();
+        for (AgentBrowser b : all) {
+            boolean selected = b == shown;
+            TextView chip = new TextView(c);
+            chip.setText(b.ended() ? c.getString(R.string.agent_browser_tab_done, b.label()) : b.label());
+            chip.setTextSize(13);
+            chip.setMaxLines(1);
+            chip.setEllipsize(TextUtils.TruncateAt.END);
+            chip.setMaxWidth(BrowserViewport.dp(c, 220));
+            chip.setTextColor(BrowserViewport.color(c, selected ? R.color.agent_background : R.color.agent_text));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(BrowserViewport.color(c, selected ? R.color.agent_text : R.color.agent_input));
+            bg.setCornerRadius(BrowserViewport.dp(c, 16));
+            chip.setBackground(bg);
+            int hp = BrowserViewport.dp(c, 12), vp = BrowserViewport.dp(c, 6);
+            chip.setPadding(hp, vp, hp, vp);
+            chip.setContentDescription(c.getString(R.string.agent_browser_switch) + ": " + b.label());
+            chip.setOnClickListener(v -> {
+                // Show the other browser's address, not a half-typed one.
+                mAddress.clearFocus();
+                hideKeyboard();
+                b.show();
+            });
+            LayoutParams lp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMarginEnd(BrowserViewport.dp(c, 6));
+            mTabRow.addView(chip, lp);
+        }
     }
 
     private void hideKeyboard() {

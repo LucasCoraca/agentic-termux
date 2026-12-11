@@ -29,7 +29,7 @@ public final class AgentTool implements Tool {
 
     public AgentTool() {
         this.spec = new ToolSpec(NAME,
-                "Start a sub-agent: a separate agent with your tools and a fresh, empty context. It works on the "
+                "Start a sub-agent: a separate agent with your tools (and its own browser) and a fresh, empty context. It works on the "
                         + "task you give it, step by step, and returns only its final report. Use it for "
                         + "self-contained work that takes many steps or would fill your context with output "
                         + "(researching, searching many files, investigating a problem, a side task), so you "
@@ -54,7 +54,8 @@ public final class AgentTool implements Tool {
         if (context.subAgents() == null) {
             return "Error: sub-agents are not available here.";
         }
-        final AgentEngine child = context.subAgents().get();
+        String title = string(args, "description");
+        final AgentEngine child = context.subAgents().apply(title);
         final CommandOutputListener out = context.outputListener();
         final int[] calls = {0};
         AgentListener listener = new AgentListener() {
@@ -104,6 +105,7 @@ public final class AgentTool implements Tool {
         } catch (RuntimeException e) {
             return "Error: the sub-agent failed: " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
         } finally {
+            child.finishSubAgent();
             done.set(true);
             if (watcher != null) {
                 watcher.interrupt();

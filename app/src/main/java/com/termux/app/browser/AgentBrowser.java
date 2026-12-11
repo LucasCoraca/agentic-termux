@@ -56,11 +56,22 @@ public final class AgentBrowser {
     }
 
     private static final int CONSOLE_MAX = 200;
-    private static AgentBrowser sInstance;
+    /** The main agent's browser. */
+    private static AgentBrowser sMain;
+    /** Sub-agents' browsers, by agent id, oldest first. */
+    private static final java.util.Map<String, AgentBrowser> sAgents = new java.util.LinkedHashMap<>();
+    /** The browser the screen shows (main thread changes it). */
+    private static volatile AgentBrowser sShown;
+    /** Null for the main agent's browser. */
+    private final String mAgentId;
+    private final String mLabel;
+    /** Its sub-agent finished; it goes away once the user stops looking at it. */
+    private volatile boolean mEnded;
 
     private final Context mContext;
     private final Handler mMain = new Handler(Looper.getMainLooper());
-    private final List<Listener> mListeners = new CopyOnWriteArrayList<>();
+    /** UI listeners, shared: they hear about whichever browser changed and read the shown one. */
+    private static final List<Listener> mListeners = new CopyOnWriteArrayList<>();
     /** Console, network, download and upload lines, newest last, with the page they belong to. */
     private final ArrayDeque<LogEntry> mConsole = new ArrayDeque<>();
     private long mLogSeq;
@@ -74,7 +85,7 @@ public final class AgentBrowser {
     private volatile Uri[] mPendingUploads;
     private volatile boolean mUploadConsumed;
     /** Shows the system file picker for the user; set while the agent screen is visible. */
-    private volatile FileChooser mFileChooser;
+    private static volatile FileChooser mFileChooser;
     private final java.util.concurrent.ExecutorService mDownloads = java.util.concurrent.Executors.newSingleThreadExecutor();
     /** One-time keys for blob: downloads handed back by the page's JavaScript. */
     private final java.util.Set<String> mBlobTokens = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
@@ -121,15 +132,127 @@ public final class AgentBrowser {
     private volatile String mLastAction = "";
     private volatile long mLastActionAt;
 
+    /** The browser the screen shows: the main agent's, or a sub-agent's the user switched to. */
     public static synchronized AgentBrowser get(Context context) {
-        if (sInstance == null) {
-            sInstance = new AgentBrowser(context.getApplicationContext());
-        }
-        return sInstance;
+        main(context);
+        return sShown;
     }
 
-    private AgentBrowser(Context context) {
+    /** The main agent's browser. */
+    public static synchronized AgentBrowser main(Context context) {
+        if (sMain == null) {
+            sMain = new AgentBrowser(context.getApplicationContext(), null, null);
+            sShown = sMain;
+        }
+        return sMain;
+    }
+
+    /** A sub-agent's own browser (its own page and history), made on first use. */
+    public static synchronized AgentBrowser forAgent(Context context, String agentId, String label) {
+        main(context);
+        AgentBrowser b = sAgents.get(agentId);
+        if (b == null) {
+            b = new AgentBrowser(context.getApplicationContext(), agentId, label);
+            sAgents.put(agentId, b);
+        }
+        return b;
+    }
+
+    /** The browsers the user can switch between: the main one, then sub-agents' with a page. */
+    public static synchronized List<AgentBrowser> switchable() {
+        List<AgentBrowser> list = new java.util.ArrayList<>();
+        if (sMain != null) {
+            list.add(sMain);
+        }
+        for (AgentBrowser b : sAgents.values()) {
+            if (b.hasPage() || b == sShown) {
+                list.add(b);
+            }
+        }
+        return list;
+    }
+
+    /** A sub-agent finished: its browser is freed, now or when the user stops looking at it. */
+    public static void agentFinished(String agentId) {
+        AgentBrowser b;
+        synchronized (AgentBrowser.class) {
+            b = sAgents.get(agentId);
+        }
+        if (b == null) {
+            return;
+        }
+        b.mEnded = true;
+        b.mMain.post(() -> {
+            if (sShown != b) {
+                b.dispose();
+            }
+            b.changed();
+        });
+    }
+
+    /** "Main agent" or the sub-agent's task. */
+    public String label() {
+        return mAgentId == null ? mContext.getString(com.termux.R.string.agent_browser_main) : mLabel;
+    }
+
+    public boolean isMain() {
+        return mAgentId == null;
+    }
+
+    public boolean ended() {
+        return mEnded;
+    }
+
+    /** Shows this browser in the screen's browser window instead of the current one. Main thread. */
+    public void show() {
+        AgentBrowser old;
+        synchronized (AgentBrowser.class) {
+            old = sShown;
+            if (old == this || (mAgentId != null && !sAgents.containsKey(mAgentId))) {
+                return;
+            }
+            sShown = this;
+        }
+        ViewGroup host = old.mHost;
+        TapListener tap = old.mTapListener;
+        if (host != null) {
+            old.release(host);
+        }
+        mMode = old.mMode;
+        mLastShown = old.mLastShown;
+        old.mMode = Mode.HIDDEN;
+        if (host != null) {
+            attach(host, tap);
+        }
+        if (old.mEnded) {
+            old.dispose();
+        }
+        changed();
+    }
+
+    /** Frees a finished sub-agent's browser. Main thread. */
+    private void dispose() {
+        synchronized (AgentBrowser.class) {
+            if (mAgentId == null || sShown == this) {
+                return;
+            }
+            sAgents.remove(mAgentId);
+        }
+        if (mWebView != null) {
+            if (mHost != null) {
+                mHost.removeView(mWebView);
+                mHost = null;
+            }
+            mWebView.destroy();
+            mWebView = null;
+        }
+        mDownloads.shutdown();
+    }
+
+    private AgentBrowser(Context context, String agentId, String label) {
         mContext = context;
+        mAgentId = agentId;
+        mLabel = label;
         android.util.DisplayMetrics dm = context.getResources().getDisplayMetrics();
         int w = Math.min(dm.widthPixels, dm.heightPixels);
         int h = Math.max(dm.widthPixels, dm.heightPixels);
@@ -283,6 +406,9 @@ public final class AgentBrowser {
         mMode = mode;
         if (mode != Mode.HIDDEN) {
             mLastShown = mode;
+        } else if (mEnded && sMain != null) {
+            // The user closed a finished sub-agent's browser: back to the main one, freeing it.
+            mMain.post(sMain::show);
         }
         changed();
     }

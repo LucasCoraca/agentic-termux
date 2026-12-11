@@ -16,7 +16,8 @@ public final class ToolContext {
     private Consumer<String> imageSink;
     private java.util.function.Function<java.io.File, String> imageLoader;
     private PdfPages pdfPages;
-    private java.util.function.Supplier<com.termux.agent.core.AgentEngine> subAgents;
+    private java.util.function.Function<String, com.termux.agent.core.AgentEngine> subAgents;
+    private String agentId;
     private static final long MAX_RAW_IMAGE = 8L * 1024 * 1024;
 
     public ToolContext(String workingDir, CommandRunner commandRunner) {
@@ -74,15 +75,26 @@ public final class ToolContext {
         return this;
     }
 
-    /** Lets the agent tool start sub-agents (a fresh engine per call). */
-    public ToolContext withSubAgents(java.util.function.Supplier<com.termux.agent.core.AgentEngine> factory) {
+    /** Lets the agent tool start sub-agents: a fresh engine per call, given the task's title. */
+    public ToolContext withSubAgents(java.util.function.Function<String, com.termux.agent.core.AgentEngine> factory) {
         this.subAgents = factory;
         return this;
     }
 
     /** Null when sub-agents can't be started (inside a sub-agent, or in tests). */
-    public java.util.function.Supplier<com.termux.agent.core.AgentEngine> subAgents() {
+    public java.util.function.Function<String, com.termux.agent.core.AgentEngine> subAgents() {
         return subAgents;
+    }
+
+    /** Which agent runs the tool: null for the main agent, an id for a sub-agent. */
+    public ToolContext withAgentId(String id) {
+        this.agentId = id;
+        return this;
+    }
+
+    /** Null for the main agent; tools with state (the browser) keep one per sub-agent. */
+    public String agentId() {
+        return agentId;
     }
 
     /** Null when PDF pages can't be drawn here. */

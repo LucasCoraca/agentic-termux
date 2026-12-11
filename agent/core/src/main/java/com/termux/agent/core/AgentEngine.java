@@ -86,7 +86,35 @@ public final class AgentEngine {
      * A fresh engine for a sub-agent: the same model, tools (without the agent tool, so it can't
      * start more), command runner and permission prompts, with its own empty session.
      */
-    public AgentEngine newSubAgent() {
+    /** Told when sub-agents start and end, so the app can give each its own resources. */
+    public interface SubAgentHooks {
+        void onSubAgentStart(String id, String title);
+
+        void onSubAgentEnd(String id);
+    }
+
+    private static final java.util.concurrent.atomic.AtomicInteger SUB_AGENT_IDS = new java.util.concurrent.atomic.AtomicInteger();
+    private SubAgentHooks subAgentHooks;
+    /** Null for a main agent; set on sub-agents. */
+    private String agentId;
+
+    public void setSubAgentHooks(SubAgentHooks hooks) {
+        this.subAgentHooks = hooks;
+    }
+
+    /** Null for a main agent, "sub-N" for a sub-agent. */
+    public String agentId() {
+        return agentId;
+    }
+
+    /** Ends a sub-agent made by {@link #newSubAgent(String)}: the app frees what it gave it. */
+    public void finishSubAgent() {
+        if (agentId != null && subAgentHooks != null) {
+            subAgentHooks.onSubAgentEnd(agentId);
+        }
+    }
+
+    public AgentEngine newSubAgent(String title) {
         ToolRegistry tools = new ToolRegistry();
         for (Tool tool : toolRegistry.tools()) {
             if (!com.termux.agent.core.tool.AgentTool.NAME.equals(tool.spec().name())) {
@@ -99,6 +127,11 @@ public final class AgentEngine {
                 llmClient, tools, commandRunner, permission, new Session());
         child.imageLoader = imageLoader;
         child.pdfPages = pdfPages;
+        child.agentId = "sub-" + SUB_AGENT_IDS.incrementAndGet();
+        child.subAgentHooks = subAgentHooks;
+        if (subAgentHooks != null) {
+            subAgentHooks.onSubAgentStart(child.agentId, title == null || title.isEmpty() ? "Sub-agent" : title);
+        }
         return child;
     }
 
@@ -461,7 +494,8 @@ public final class AgentEngine {
                     })
                     .withImageLoader(imageLoader)
                     .withPdfPages(pdfPages)
-                    .withSubAgents(this::newSubAgent);
+                    .withSubAgents(this::newSubAgent)
+                    .withAgentId(agentId);
             return tool.execute(args, context);
         } catch (Exception e) {
             return "Error: " + e.getClass().getSimpleName() + ": " + e.getMessage();

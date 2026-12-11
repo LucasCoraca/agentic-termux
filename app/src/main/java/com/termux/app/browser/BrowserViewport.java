@@ -20,7 +20,10 @@ public final class BrowserViewport extends FrameLayout implements AgentBrowser.T
 
     private static final long TAP_MS = 700;
 
-    private final AgentBrowser mBrowser;
+    /** The browser the screen shows; it changes when the user switches agents. */
+    private AgentBrowser browser() {
+        return AgentBrowser.get(getContext());
+    }
     private final Paint mTapPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private float mScale = 1f;
     private float mOffsetX;
@@ -29,7 +32,6 @@ public final class BrowserViewport extends FrameLayout implements AgentBrowser.T
 
     public BrowserViewport(Context context) {
         super(context);
-        mBrowser = AgentBrowser.get(context);
         setBackgroundColor(ContextCompat.getColor(context, R.color.agent_canvas_weak));
         setWillNotDraw(false);
         mTapPaint.setColor(ContextCompat.getColor(context, R.color.agent_series_1));
@@ -38,25 +40,25 @@ public final class BrowserViewport extends FrameLayout implements AgentBrowser.T
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
-        mBrowser.attach(this, this);
+        browser().attach(this, this);
     }
 
     @Override
     protected void onDetachedFromWindow() {
-        mBrowser.release(this);
+        browser().release(this);
         super.onDetachedFromWindow();
     }
 
     /** Takes the page back after another host had it (e.g. the floating window closed). */
     public void reclaim() {
         if (isAttachedToWindow()) {
-            mBrowser.attach(this, this);
+            browser().attach(this, this);
             requestLayout();
         }
     }
 
     public void releasePage() {
-        mBrowser.release(this);
+        browser().release(this);
     }
 
     @Override
@@ -64,7 +66,7 @@ public final class BrowserViewport extends FrameLayout implements AgentBrowser.T
         int w = MeasureSpec.getSize(widthMeasureSpec);
         int h = MeasureSpec.getSize(heightMeasureSpec);
         setMeasuredDimension(w, h);
-        int vw = mBrowser.viewportWidth(), vh = mBrowser.viewportHeight();
+        int vw = browser().viewportWidth(), vh = browser().viewportHeight();
         for (int i = 0; i < getChildCount(); i++) {
             getChildAt(i).measure(MeasureSpec.makeMeasureSpec(vw, MeasureSpec.EXACTLY),
                     MeasureSpec.makeMeasureSpec(vh, MeasureSpec.EXACTLY));
@@ -74,7 +76,7 @@ public final class BrowserViewport extends FrameLayout implements AgentBrowser.T
     @Override
     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
         int w = right - left, h = bottom - top;
-        int vw = mBrowser.viewportWidth(), vh = mBrowser.viewportHeight();
+        int vw = browser().viewportWidth(), vh = browser().viewportHeight();
         mScale = Math.min(w / (float) vw, h / (float) vh);
         mOffsetX = (w - vw * mScale) / 2f;
         for (int i = 0; i < getChildCount(); i++) {

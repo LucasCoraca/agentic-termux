@@ -192,6 +192,9 @@
     <string name="agent_browser_reload">Reload</string>
     <string name="agent_browser_float">Floating window</string>
     <string name="agent_browser_close">Close the browser window</string>
+    <string name="agent_browser_main">Main agent</string>
+    <string name="agent_browser_tab_done">%1$s · done</string>
+    <string name="agent_browser_switch">Show this agent\'s browser</string>
     <string name="agent_browser_full_screen">Full screen</string>
     <string name="agent_files_show">Browse the working folder</string>
     <string name="agent_files_back">Back</string>

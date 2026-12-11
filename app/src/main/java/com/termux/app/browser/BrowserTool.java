@@ -23,11 +23,33 @@ public final class BrowserTool implements Tool {
     private static final long LOAD_TIMEOUT_MS = 20000;
     private static final long SCRIPT_TIMEOUT_MS = 10000;
 
+    private final Context mContext;
     private final AgentBrowser mBrowser;
     private final ToolSpec mSpec;
+    /** Sub-agents' titles by agent id, for their browsers' labels. */
+    private static final java.util.Map<String, String> sTitles = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** A sub-agent started: remember its title for its browser's label. */
+    public static void subAgentStarted(String agentId, String title) {
+        sTitles.put(agentId, title);
+    }
+
+    /** A sub-agent finished: its browser is freed. */
+    public static void subAgentFinished(String agentId) {
+        sTitles.remove(agentId);
+        AgentBrowser.agentFinished(agentId);
+    }
+
+    /** Runs one call on another agent's browser. */
+    private BrowserTool(Context context, AgentBrowser browser, ToolSpec spec) {
+        mContext = context;
+        mBrowser = browser;
+        mSpec = spec;
+    }
 
     public BrowserTool(Context context) {
-        mBrowser = AgentBrowser.get(context);
+        mContext = context.getApplicationContext();
+        mBrowser = AgentBrowser.main(context);
         mSpec = new ToolSpec(NAME,
                 "Control a web browser to open and test web pages, including servers you start with the shell "
                         + "(http://localhost:PORT) and local files (file:///path). It keeps running in the background "
@@ -60,6 +82,17 @@ public final class BrowserTool implements Tool {
 
     @Override
     public String execute(JsonObject args, ToolContext context) throws Exception {
+        String agent = context.agentId();
+        if (agent != null) {
+            // Each sub-agent drives its own browser, so they never fight over one page.
+            String title = sTitles.get(agent);
+            AgentBrowser own = AgentBrowser.forAgent(mContext, agent, title == null ? agent : title);
+            return new BrowserTool(mContext, own, mSpec).executeHere(args, context);
+        }
+        return executeHere(args, context);
+    }
+
+    private String executeHere(JsonObject args, ToolContext context) throws Exception {
         String action = string(args, "action", "").toLowerCase(Locale.ROOT).trim();
         BooleanSupplier abort = context.abort();
         switch (action) {

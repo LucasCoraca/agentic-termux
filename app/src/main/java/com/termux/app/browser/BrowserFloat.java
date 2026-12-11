@@ -29,7 +29,10 @@ public final class BrowserFloat extends FrameLayout implements AgentBrowser.List
         void onClose();
     }
 
-    private final AgentBrowser mBrowser;
+    /** The browser the screen shows; it changes when the user switches agents. */
+    private AgentBrowser browser() {
+        return AgentBrowser.get(getContext());
+    }
     private final FrameLayout mPage;
     private final TextView mTitle;
     private final TextView mActionLabel;
@@ -44,7 +47,6 @@ public final class BrowserFloat extends FrameLayout implements AgentBrowser.List
     @SuppressLint("ClickableViewAccessibility")
     public BrowserFloat(Context c, Host host) {
         super(c);
-        mBrowser = AgentBrowser.get(c);
         mBarHeight = BrowserViewport.dp(c, 40);
         GradientDrawable card = new GradientDrawable();
         card.setColor(BrowserViewport.color(c, R.color.agent_background));
@@ -174,13 +176,13 @@ public final class BrowserFloat extends FrameLayout implements AgentBrowser.List
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
-        mBrowser.addListener(this);
+        browser().addListener(this);
         ((View) getParent()).addOnLayoutChangeListener(mParentLayout);
     }
 
     @Override
     protected void onDetachedFromWindow() {
-        mBrowser.removeListener(this);
+        browser().removeListener(this);
         ((View) getParent()).removeOnLayoutChangeListener(mParentLayout);
         super.onDetachedFromWindow();
     }
@@ -190,14 +192,14 @@ public final class BrowserFloat extends FrameLayout implements AgentBrowser.List
         if (getVisibility() != VISIBLE) {
             return;
         }
-        String title = mBrowser.title();
+        String title = browser().title();
         mTitle.setText(!TextUtils.isEmpty(title) ? title
-                : mBrowser.hasPage() ? mBrowser.url() : getContext().getString(R.string.agent_browser));
-        boolean loading = mBrowser.loading() || mBrowser.progress() < 100;
+                : browser().hasPage() ? browser().url() : getContext().getString(R.string.agent_browser));
+        boolean loading = browser().loading() || browser().progress() < 100;
         mProgress.setVisibility(loading ? View.VISIBLE : View.INVISIBLE);
-        mProgress.setScaleX(Math.max(0.05f, mBrowser.progress() / 100f));
-        BrowserPanel.showAction(mActionLabel, mBrowser.lastAction());
-        if (mAspectW != mBrowser.viewportWidth() || mAspectH != mBrowser.viewportHeight()) {
+        mProgress.setScaleX(Math.max(0.05f, browser().progress() / 100f));
+        BrowserPanel.showAction(mActionLabel, browser().lastAction());
+        if (mAspectW != browser().viewportWidth() || mAspectH != browser().viewportHeight()) {
             resize(); // the agent changed the window size: keep the page's shape
         }
     }
@@ -208,8 +210,8 @@ public final class BrowserFloat extends FrameLayout implements AgentBrowser.List
         if (parent == null || parent.getWidth() == 0) {
             return;
         }
-        mAspectW = mBrowser.viewportWidth();
-        mAspectH = mBrowser.viewportHeight();
+        mAspectW = browser().viewportWidth();
+        mAspectH = browser().viewportHeight();
         int pw = parent.getWidth(), ph = parent.getHeight();
         int chrome = mBarHeight + BrowserViewport.dp(getContext(), 2);
         int width = mWidth > 0 ? mWidth : Math.round(pw * 0.55f);
