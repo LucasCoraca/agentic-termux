@@ -152,6 +152,7 @@
     <string name="agent_menu">More</string>
     <string name="agent_thinking_running">Thinking</string>
     <string name="agent_thought">Thought</string>
+    <string name="agent_thought_for">Thought for %1$s</string>
     <string name="agent_working">Working</string>
     <string name="agent_tool_failed">failed</string>
     <string name="agent_tool_denied">Denied</string>

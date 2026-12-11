@@ -115,6 +115,8 @@ public final class AgentActivity extends AppCompatActivity {
     private AgentService.PermissionCallback mPendingPermission;
     private Typeface mMono;
     private TextView mCurrentThinkingLabel;
+    /** When the reasoning being streamed started (elapsedRealtime), or 0 when not thinking. */
+    private long mThinkingStartedAt;
     private int mDetectedWindow;
 
     // ---- Text to speech (on-device Kokoro) ----
@@ -1824,6 +1826,7 @@ public final class AgentActivity extends AppCompatActivity {
             view.findViewById(R.id.agent_thinking_block).setVisibility(View.VISIBLE);
             TextView body = view.findViewById(R.id.agent_thinking_text);
             body.setText(item.reasoning);
+            ((TextView) view.findViewById(R.id.agent_thinking_label)).setText(thoughtLabel(item.thoughtMs));
             if (TextUtils.isEmpty(item.content)) {
                 expandThinking(body, view.findViewById(R.id.agent_thinking_chevron));
             }
@@ -2112,6 +2115,9 @@ public final class AgentActivity extends AppCompatActivity {
             retryGotThrough();
             ensureCurrentAssistant();
             noteStreamedChunk();
+            if (mThinkingStartedAt != 0) {
+                finishThinkingUi(true); // The answer starts: fold the reasoning away.
+            }
             mCurrentAssistantText.append(delta);
             renderMessage(mCurrentAssistant, mCurrentAssistantText.toString(), true);
             if (mSpeechFeeder == null && mCurrentAssistantView != null && autoReadEnabled()) {
@@ -2140,6 +2146,9 @@ public final class AgentActivity extends AppCompatActivity {
             if (mCurrentThinkingBlock.getVisibility() != View.VISIBLE) {
                 mCurrentThinkingBlock.setVisibility(View.VISIBLE);
             }
+            if (mThinkingStartedAt == 0 && mCurrentThinkingLabel != null) {
+                startThinkingUi();
+            }
             if (mCurrentThinking.getVisibility() == View.VISIBLE) {
                 scrollDown();
             }
@@ -2158,8 +2167,6 @@ public final class AgentActivity extends AppCompatActivity {
         mCurrentThinkingBlock = view.findViewById(R.id.agent_thinking_block);
         mCurrentThinkingLabel = view.findViewById(R.id.agent_thinking_label);
         mCurrentAssistantView = view;
-        mCurrentThinkingLabel.setText(R.string.agent_thinking_running);
-        startPulse(mCurrentThinkingLabel);
         addChatView(view);
         updateEmptyHint();
         AgentConversations.Item item = new AgentConversations.Item();
@@ -2296,11 +2303,10 @@ public final class AgentActivity extends AppCompatActivity {
             renderMessage(mCurrentAssistant, mCurrentAssistantText.toString(), false);
         }
         mCurrentAssistantView = null;
-        if (mCurrentThinkingLabel != null) {
-            mCurrentThinkingLabel.setText(R.string.agent_thought);
-            stopPulse(mCurrentThinkingLabel);
-            mCurrentThinkingLabel = null;
+        if (mThinkingStartedAt != 0) {
+            finishThinkingUi(false);
         }
+        mCurrentThinkingLabel = null;
         mCurrentAssistantItem = null;
         mCurrentAssistant = null;
         mCurrentThinking = null;
@@ -2308,6 +2314,46 @@ public final class AgentActivity extends AppCompatActivity {
         mCurrentThinkingBlock = null;
         mCurrentAssistantText.setLength(0);
         mCurrentThinkingText.setLength(0);
+    }
+
+    /**
+     * Reasoning started streaming: the block opens so the user watches the agent think, with a
+     * shimmering label. {@link #finishThinkingUi} folds it once the answer begins.
+     */
+    private void startThinkingUi() {
+        mThinkingStartedAt = android.os.SystemClock.elapsedRealtime();
+        mCurrentThinkingLabel.setText(R.string.agent_thinking_running);
+        startPulse(mCurrentThinkingLabel);
+        if (mCurrentThinking != null && !AgentMotion.isExpanded(mCurrentThinking)) {
+            AgentMotion.setExpanded(mCurrentThinking, true);
+            AgentMotion.rotateChevron(mCurrentThinkingChevron, true);
+        }
+    }
+
+    /** Thinking is over: "Thought for 12s", and (when the answer starts) the block folds. */
+    private void finishThinkingUi(boolean collapse) {
+        long ms = Math.max(0, android.os.SystemClock.elapsedRealtime() - mThinkingStartedAt);
+        mThinkingStartedAt = 0;
+        if (mCurrentAssistantItem != null) {
+            mCurrentAssistantItem.thoughtMs = ms;
+        }
+        if (mCurrentThinkingLabel != null) {
+            stopPulse(mCurrentThinkingLabel);
+            mCurrentThinkingLabel.setText(thoughtLabel(ms));
+        }
+        if (collapse && mCurrentThinking != null && AgentMotion.isExpanded(mCurrentThinking)) {
+            AgentMotion.setExpanded(mCurrentThinking, false);
+            AgentMotion.rotateChevron(mCurrentThinkingChevron, false);
+        }
+    }
+
+    private String thoughtLabel(long ms) {
+        if (ms <= 0) {
+            return getString(R.string.agent_thought);
+        }
+        long s = Math.max(1, Math.round(ms / 1000.0));
+        String time = s < 60 ? s + "s" : (s / 60) + "m " + (s % 60) + "s";
+        return getString(R.string.agent_thought_for, time);
     }
 
     private void expandThinking(TextView body, View chevron) {

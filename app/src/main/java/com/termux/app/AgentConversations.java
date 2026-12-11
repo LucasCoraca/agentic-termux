@@ -21,6 +21,8 @@ public final class AgentConversations {
         public String type = "";
         public String content = "";
         public String reasoning = "";
+        /** How long the reasoning took, for "Thought for 12s" (0 when unknown). */
+        public long thoughtMs;
         public String name = "";
         public String detail = "";
         public String output = "";
@@ -288,6 +290,7 @@ public final class AgentConversations {
         }
         item.content = object.optString("content", "");
         item.reasoning = object.optString("reasoning", "");
+        item.thoughtMs = object.optLong("thoughtMs", 0);
         item.name = object.optString("name", "");
         item.detail = object.optString("detail", "");
         item.output = object.optString("output", "");
@@ -330,6 +333,9 @@ public final class AgentConversations {
         }
         if (!item.reasoning.isEmpty()) {
             object.put("reasoning", item.reasoning);
+        }
+        if (item.thoughtMs > 0) {
+            object.put("thoughtMs", item.thoughtMs);
         }
         if (!item.name.isEmpty()) {
             object.put("name", item.name);
