@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The agent mark (prompt and sparkle, as in the launcher icon) for the empty conversation. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="@color/agent_text_secondary"
+        android:pathData="M4.2,7.5h2.1l3.6,4.75l-3.6,4.75h-2.1l3.6,-4.75z" />
+    <path
+        android:fillColor="@color/agent_text_secondary"
+        android:pathData="M11.2,15.5h5.6v1.5h-5.6z" />
+    <path
+        android:fillColor="@color/agent_sparkle"
+        android:pathData="M16.6,3.2C17,5.6 18.2,6.8 20.6,7.2C18.2,7.6 17,8.8 16.6,11.2C16.2,8.8 15,7.6 12.6,7.2C15,6.8 16.2,5.6 16.6,3.2z" />
+</vector>

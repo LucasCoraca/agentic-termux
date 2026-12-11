@@ -1,12 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<vector android:tint="@color/agent_text" xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- Outlined lock: ask before each tool. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
+    android:tint="@color/agent_text"
     android:viewportWidth="960"
     android:viewportHeight="960">
     <group android:translateY="960">
         <path
             android:fillColor="#FFFFFFFF"
-            android:pathData="M240-80q-33 0-56.5-23.5T160-160v-400q0-33 23.5-56.5T240-640h40v-80q0-83 58.5-141.5T480-920q83 0 141.5 58.5T680-720v80h40q33 0 56.5 23.5T800-560v400q0 33-23.5 56.5T720-80H240Zm296.5-223.5Q560-327 560-360t-23.5-56.5Q513-440 480-440t-56.5 23.5Q400-393 400-360t23.5 56.5Q447-280 480-280t56.5-23.5ZM360-640h240v-80q0-50-35-85t-85-35q-50 0-85 35t-35 85v80Z" />
+            android:fillType="evenOdd"
+            android:pathData="M240,-80Q207,-80 183.5,-103.5Q160,-127 160,-160L160,-560Q160,-593 183.5,-616.5Q207,-640 240,-640L720,-640Q753,-640 776.5,-616.5Q800,-593 800,-560L800,-160Q800,-127 776.5,-103.5Q753,-80 720,-80ZM240,-160L720,-160L720,-560L240,-560ZM480,-280Q513,-280 536.5,-303.5Q560,-327 560,-360Q560,-393 536.5,-416.5Q513,-440 480,-440Q447,-440 423.5,-416.5Q400,-393 400,-360Q400,-327 423.5,-303.5Q447,-280 480,-280Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M280,-640L280,-720Q280,-803 338.5,-861.5Q397,-920 480,-920Q563,-920 621.5,-861.5Q680,-803 680,-720L680,-640L600,-640L600,-720Q600,-770 565,-805Q530,-840 480,-840Q430,-840 395,-805Q360,-770 360,-720L360,-640Z" />
     </group>
 </vector>

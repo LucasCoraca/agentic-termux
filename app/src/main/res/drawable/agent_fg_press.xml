@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pressed state drawn over pictures and file chips (as a foreground), matching their 10dp corners. -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="@color/agent_ripple">
+    <item android:id="@android:id/mask">
+        <shape android:shape="rectangle">
+            <solid android:color="#FFFFFFFF" />
+            <corners android:radius="10dp" />
+        </shape>
+    </item>
+</ripple>

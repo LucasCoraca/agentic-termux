@@ -24,6 +24,8 @@
     <color name="agent_selected_row">#1AEDEDED</color>
     <color name="agent_row_divider">#1AFFFFFF</color>
     <color name="agent_result_fill">#992E2E2E</color>
+    <color name="agent_sparkle">#F2BC5E</color>
+    <color name="agent_ripple_on_accent">#29000000</color>
     <color name="agent_ripple">#24FFFFFF</color>
     <color name="agent_grouped_canvas">#161616</color>
     <color name="agent_grouped_card">#2E2E2E</color>

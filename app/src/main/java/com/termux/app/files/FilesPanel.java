@@ -240,6 +240,9 @@ public final class FilesPanel extends LinearLayout {
                 }
                 mAdapter.set(entries == null ? Collections.emptyList() : entries);
                 mList.setSelection(0);
+                if (mFile == null) {
+                    com.termux.app.activities.AgentMotion.reveal(mList); // The folder's entries settle in.
+                }
                 if (mFile == null && (entries == null || entries.isEmpty())) {
                     mEmpty.setText(entries == null ? R.string.agent_files_unreadable : R.string.agent_files_empty);
                     mEmpty.setVisibility(VISIBLE);
@@ -288,6 +291,7 @@ public final class FilesPanel extends LinearLayout {
             closePreviewQuietly();
             mGeneration++;
             mList.setVisibility(VISIBLE);
+            com.termux.app.activities.AgentMotion.reveal(mList);
             mEmpty.setVisibility(mAdapter.getCount() == 0 ? VISIBLE : GONE);
             updateBar();
             return true;
@@ -470,7 +474,11 @@ public final class FilesPanel extends LinearLayout {
         closePdf();
         releaseWeb();
         mPreview.removeAllViews();
+        boolean wasPreview = mPreview.getVisibility() == VISIBLE;
         mPreview.setVisibility(VISIBLE);
+        if (!wasPreview) {
+            com.termux.app.activities.AgentMotion.reveal(mPreview);
+        }
         mList.setVisibility(GONE);
         mEmpty.setVisibility(GONE);
         updateBar();

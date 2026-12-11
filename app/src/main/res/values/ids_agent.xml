@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <item name="agent_pulse_tag" type="id" />
+    <item name="agent_shimmer_tag" type="id" />
+    <item name="agent_motion_size_tag" type="id" />
+    <item name="agent_motion_shown_tag" type="id" />
     <item name="agent_user_bubble_tag" type="id" />
     <item name="agent_openui_parts" type="id" />
     <!-- On a Markdown view: the folder its relative file links resolve against. -->

@@ -60,9 +60,13 @@
                 android:id="@+id/agent_title_block"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="4dp"
                 android:layout_weight="1"
-                android:orientation="vertical">
+                android:background="@drawable/agent_bg_row"
+                android:orientation="vertical"
+                android:paddingStart="4dp"
+                android:paddingTop="4dp"
+                android:paddingEnd="2dp"
+                android:paddingBottom="4dp">
 
                 <TextView
                     android:id="@+id/agent_title"
@@ -103,7 +107,7 @@
                 android:layout_height="48dp"
                 android:background="@drawable/agent_bg_icon_button"
                 android:contentDescription="@string/agent_browser_show"
-                android:padding="14dp"
+                android:padding="13dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_oc_tool_web" />
 
@@ -113,7 +117,7 @@
                 android:layout_height="48dp"
                 android:background="@drawable/agent_bg_icon_button"
                 android:contentDescription="@string/agent_mode_ask_desc"
-                android:padding="14dp"
+                android:padding="13dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_oc_lock"
                 android:tint="@color/agent_text_secondary" />
@@ -177,6 +181,14 @@
                 android:paddingEnd="20dp"
                 android:paddingBottom="6dp">
 
+                <com.termux.app.activities.AgentTypingDots
+                    android:id="@+id/agent_status_dots"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="10dp"
+                    android:importantForAccessibility="no"
+                    android:visibility="gone" />
+
                 <TextView
                     android:id="@+id/agent_status_text"
                     android:layout_width="0dp"
@@ -206,11 +218,11 @@
                 android:layout_width="44dp"
                 android:layout_height="44dp"
                 android:layout_gravity="bottom|center_horizontal"
-                android:layout_marginBottom="52dp"
+                android:layout_marginBottom="56dp"
                 android:background="@drawable/agent_bg_jump_button"
                 android:contentDescription="@string/agent_jump_to_latest"
-                android:elevation="4dp"
-                android:padding="10dp"
+                android:elevation="3dp"
+                android:padding="11dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_oc_arrow_down"
                 android:visibility="gone" />
@@ -225,8 +237,8 @@
             android:layout_marginStart="16dp"
             android:layout_marginEnd="16dp"
             android:layout_marginBottom="10dp"
-            android:background="@drawable/agent_bg_input"
-            android:elevation="1.5dp"
+            android:background="@drawable/agent_bg_composer"
+            android:elevation="2dp"
             android:orientation="vertical">
 
             <LinearLayout
@@ -482,7 +494,6 @@
             android:clickable="true"
             android:elevation="1.5dp"
             android:focusable="true"
-            android:foreground="@drawable/agent_bg_row"
             android:gravity="center"
             android:orientation="horizontal">
 

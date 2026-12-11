@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="@color/agent_accent" />
-    <corners android:radius="8dp" />
-</shape>
+<!-- Send: a filled circle in the accent color, with a ripple that reads on it. -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="@color/agent_ripple_on_accent">
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="@color/agent_accent" />
+        </shape>
+    </item>
+</ripple>

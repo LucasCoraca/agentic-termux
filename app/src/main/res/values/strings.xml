@@ -371,7 +371,8 @@
     <string name="agent_settings_skills_none">None installed · tap to create</string>
     <string name="agent_settings_skill_new">New skill</string>
     <string name="agent_settings_skill_description_hint">When should the agent use it?</string>
-    <string name="agent_empty_hint">No messages yet.\nAsk the agent to do something.</string>
+    <string name="agent_empty_title">Start a conversation</string>
+    <string name="agent_empty_hint">Ask the agent to run commands, work with your files or browse the web.</string>
 
     <string name="action_report_issue">Report Issue</string>
     <string name="msg_generating_report">Generating Report</string>

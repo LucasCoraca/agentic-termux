@@ -217,7 +217,12 @@ public final class AgentActivity extends AppCompatActivity {
     private TextView mCurrentThinking;
     private View mCurrentThinkingChevron;
     private View mCurrentThinkingBlock;
-    private TextView mEmptyHint;
+    private View mEmptyHint;
+    private View mStatusDots;
+    /** True while old messages are being rendered: they appear without the entry animation. */
+    private boolean mRenderingHistory;
+    /** What the send button shows: -1 not yet set, 0 nothing to send, 1 send, 2 stop. */
+    private int mSendState = -1;
     private long mContextUsed = -1;
     private boolean mContextExact;
     private TextView mCompactionHeader;
@@ -445,9 +450,10 @@ public final class AgentActivity extends AppCompatActivity {
         mScrollView = findViewById(R.id.agent_scroll_view);
         mJumpToLatest = findViewById(R.id.agent_jump_to_latest);
         mJumpToLatest.setOnClickListener(v -> mScrollView.followBottom());
-        mScrollView.setFollowListener(following -> mJumpToLatest.setVisibility(following ? View.GONE : View.VISIBLE));
+        mScrollView.setFollowListener(following -> AgentMotion.showFloating(mJumpToLatest, !following));
         mChatContainer = findViewById(R.id.agent_chat_container);
         mStatusText = findViewById(R.id.agent_status_text);
+        mStatusDots = findViewById(R.id.agent_status_dots);
         mSpeedText = findViewById(R.id.agent_speed_text);
         mDrawerLayout = findViewById(R.id.agent_drawer_layout);
         mDrawerList = findViewById(R.id.agent_drawer_list);
@@ -479,15 +485,7 @@ public final class AgentActivity extends AppCompatActivity {
         setWeight(mPermissionTitle, 530);
         setWeight(findViewById(R.id.agent_drawer_new_label), 530);
 
-        mEmptyHint = new TextView(this);
-        mEmptyHint.setText(R.string.agent_empty_hint);
-        mEmptyHint.setTextColor(ContextCompat.getColor(this, R.color.agent_text_tertiary));
-        mEmptyHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        mEmptyHint.setLineSpacing(0, 1.3f);
-        mEmptyHint.setGravity(Gravity.CENTER);
-        mEmptyHint.setLayoutParams(new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.MATCH_PARENT));
+        mEmptyHint = buildEmptyHint();
         mChatContainer.addView(mEmptyHint);
         mMarkwon = buildMarkwon();
 
@@ -548,6 +546,7 @@ public final class AgentActivity extends AppCompatActivity {
     @Override
     protected void onStart() {
         super.onStart();
+        AgentMotion.resumeShimmers();
         AgentService.setUiVisible(this, true);
         mStarted = true;
         com.termux.app.browser.AgentBrowser.get(this).addListener(mBrowserListener);
@@ -567,6 +566,7 @@ public final class AgentActivity extends AppCompatActivity {
 
     @Override
     protected void onStop() {
+        AgentMotion.pauseShimmers();
         AgentService.setUiVisible(this, false);
         mStarted = false;
         com.termux.app.browser.AgentBrowser.get(this).removeListener(mBrowserListener);
@@ -812,6 +812,9 @@ public final class AgentActivity extends AppCompatActivity {
 
         mRunning = true;
         setRunningUi(true);
+        if (mEmptyHint != null) {
+            mEmptyHint.setVisibility(View.GONE); // The first message is on its way.
+        }
         resetCurrentAssistant();
         hideSpeed();
         List<String> images = new ArrayList<>();
@@ -1315,7 +1318,11 @@ public final class AgentActivity extends AppCompatActivity {
         hideKeyboard(mPromptInput);
         findViewById(R.id.agent_header).setVisibility(View.GONE);
         findViewById(R.id.agent_chat_frame).setVisibility(View.GONE);
+        boolean wasShown = mFilesPanel.getVisibility() == View.VISIBLE;
         mFilesPanel.setVisibility(View.VISIBLE);
+        if (!wasShown) {
+            AgentMotion.reveal(mFilesPanel);
+        }
     }
 
     private void hideFiles() {
@@ -1325,6 +1332,7 @@ public final class AgentActivity extends AppCompatActivity {
         mFilesPanel.setVisibility(View.GONE);
         findViewById(R.id.agent_header).setVisibility(View.VISIBLE);
         findViewById(R.id.agent_chat_frame).setVisibility(View.VISIBLE);
+        AgentMotion.reveal(findViewById(R.id.agent_chat_frame));
     }
 
     /** Adds text at the cursor of the message box, with spaces around it. */
@@ -1712,6 +1720,9 @@ public final class AgentActivity extends AppCompatActivity {
             mChatContainer.addView(view, mPrependIndex++);
         } else {
             mChatContainer.addView(view);
+            if (!mRenderingHistory) {
+                AgentMotion.enter(view); // New messages and cards slide in; history doesn't.
+            }
         }
     }
 
@@ -1757,6 +1768,7 @@ public final class AgentActivity extends AppCompatActivity {
             mLoadEarlierButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
             mLoadEarlierButton.setTextColor(ContextCompat.getColor(this, R.color.agent_accent));
             mLoadEarlierButton.setPadding(0, dp(10), 0, dp(10));
+            mLoadEarlierButton.setBackgroundResource(R.drawable.agent_bg_row);
             mLoadEarlierButton.setOnClickListener(v -> loadEarlierItems());
         }
         mLoadEarlierButton.setText(getString(R.string.agent_load_earlier, mRenderedFrom));
@@ -1768,6 +1780,15 @@ public final class AgentActivity extends AppCompatActivity {
     }
 
     private void renderItems(AgentConversations.Conversation conversation, int from, int to) {
+        mRenderingHistory = true;
+        try {
+            renderItemsNow(conversation, from, to);
+        } finally {
+            mRenderingHistory = false;
+        }
+    }
+
+    private void renderItemsNow(AgentConversations.Conversation conversation, int from, int to) {
         for (int i = from; i < to; i++) {
             AgentConversations.Item item = conversation.items.get(i);
             switch (item.type) {
@@ -2034,6 +2055,7 @@ public final class AgentActivity extends AppCompatActivity {
         image.setPadding(dp(1), dp(1), dp(1), dp(1));
         image.setScaleType(ImageView.ScaleType.CENTER_CROP);
         image.setContentDescription(description);
+        setPressForeground(image);
         final int height = dp(88);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(88), height);
         lp.setMarginEnd(dp(8));
@@ -2056,6 +2078,7 @@ public final class AgentActivity extends AppCompatActivity {
                 p.width = Math.round(height * ratio);
                 image.setLayoutParams(p);
                 image.setImageBitmap(bitmap);
+                AgentMotion.fadeIn(image);
             });
         });
     }
@@ -2298,7 +2321,65 @@ public final class AgentActivity extends AppCompatActivity {
         if (mEmptyHint == null) {
             return;
         }
-        mEmptyHint.setVisibility(mChatContainer.getChildCount() <= 1 ? View.VISIBLE : View.GONE);
+        boolean show = mChatContainer.getChildCount() <= 1;
+        boolean wasShown = mEmptyHint.getVisibility() == View.VISIBLE;
+        mEmptyHint.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (show && !wasShown) {
+            AgentMotion.reveal(mEmptyHint);
+        }
+    }
+
+    /** The empty conversation: the agent mark, a title and what the agent can do. */
+    private View buildEmptyHint() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setPadding(dp(40), 0, dp(40), dp(56));
+        box.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT));
+        ImageView mark = new ImageView(this);
+        mark.setImageResource(R.drawable.ic_oc_agent);
+        mark.setBackgroundResource(R.drawable.agent_bg_empty_badge);
+        mark.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        mark.setPadding(dp(11), dp(11), dp(11), dp(11));
+        mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        box.addView(mark, new LinearLayout.LayoutParams(dp(64), dp(64)));
+        TextView title = new TextView(this);
+        title.setText(R.string.agent_empty_title);
+        title.setTextColor(ContextCompat.getColor(this, R.color.agent_text));
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        title.setGravity(Gravity.CENTER);
+        setWeight(title, 530);
+        final LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        titleLp.topMargin = dp(18);
+        box.addView(title, titleLp);
+        TextView hint = new TextView(this);
+        hint.setText(R.string.agent_empty_hint);
+        hint.setTextColor(ContextCompat.getColor(this, R.color.agent_text_secondary));
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        hint.setLineSpacing(0, 1.3f);
+        hint.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintLp.topMargin = dp(6);
+        box.addView(hint, hintLp);
+        // With the keyboard open there is little room: drop the mark and the lift, keep the text.
+        box.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int height = b - t;
+            if (height <= 0 || height == ob - ot) {
+                return;
+            }
+            final boolean roomy = height >= dp(280);
+            v.post(() -> {
+                mark.setVisibility(roomy ? View.VISIBLE : View.GONE);
+                titleLp.topMargin = roomy ? dp(18) : 0;
+                title.setLayoutParams(titleLp);
+                v.setPadding(dp(40), 0, dp(40), roomy ? dp(56) : 0);
+            });
+        });
+        return box;
     }
 
     private void setupThinkingToggle(View item) {
@@ -2306,10 +2387,9 @@ public final class AgentActivity extends AppCompatActivity {
         TextView body = item.findViewById(R.id.agent_thinking_text);
         View chevron = item.findViewById(R.id.agent_thinking_chevron);
         header.setOnClickListener(v -> {
-            boolean show = body.getVisibility() != View.VISIBLE;
-            body.setVisibility(show ? View.VISIBLE : View.GONE);
-            chevron.animate().rotation(show ? 90f : 0f).setDuration(150).start();
-
+            boolean show = !AgentMotion.isExpanded(body);
+            AgentMotion.setExpanded(body, show);
+            AgentMotion.rotateChevron(chevron, show);
         });
     }
 
@@ -2326,11 +2406,11 @@ public final class AgentActivity extends AppCompatActivity {
             mono.setTypeface(mMono);
         }
         setWeight(item.findViewById(R.id.agent_tool_name), 530);
+        body.setClipToOutline(true); // The result band follows the card's rounded corners.
         header.setOnClickListener(v -> {
-            boolean show = body.getVisibility() != View.VISIBLE;
-            body.setVisibility(show ? View.VISIBLE : View.GONE);
-            chevron.animate().rotation(show ? 90f : 0f).setDuration(150).start();
-
+            boolean show = !AgentMotion.isExpanded(body);
+            AgentMotion.setExpanded(body, show);
+            AgentMotion.rotateChevron(chevron, show);
         });
     }
 
@@ -2563,6 +2643,7 @@ public final class AgentActivity extends AppCompatActivity {
             image.setClipToOutline(true);
             image.setPadding(dp(1), dp(1), dp(1), dp(1)); // Keeps the border visible on white images.
             image.setContentDescription(a.name);
+            setPressForeground(image);
             FrameLayout.LayoutParams lp;
             if (removable) {
                 image.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -2585,6 +2666,7 @@ public final class AgentActivity extends AppCompatActivity {
                 mMainHandler.post(() -> {
                     if (bitmap != null) {
                         image.setImageBitmap(bitmap);
+                        AgentMotion.fadeIn(image);
                     } else {
                         image.setImageResource(R.drawable.ic_oc_file);
                         image.setScaleType(ImageView.ScaleType.CENTER);
@@ -2595,6 +2677,7 @@ public final class AgentActivity extends AppCompatActivity {
         } else {
             TextView chip = new TextView(this);
             chip.setBackgroundResource(R.drawable.agent_bg_attachment);
+            setPressForeground(chip);
             chip.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_oc_file, 0, 0, 0);
             chip.setCompoundDrawablePadding(dp(8));
             chip.setGravity(Gravity.CENTER_VERTICAL);
@@ -2620,13 +2703,11 @@ public final class AgentActivity extends AppCompatActivity {
             content = chip;
         }
         if (removable) {
-            TextView remove = new TextView(this);
-            remove.setText("×");
-            remove.setGravity(Gravity.CENTER);
-            remove.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            remove.setTypeface(Typeface.DEFAULT_BOLD);
-            remove.setIncludeFontPadding(false);
-            remove.setTextColor(ContextCompat.getColor(this, R.color.agent_background));
+            ImageView remove = new ImageView(this);
+            remove.setImageResource(R.drawable.ic_oc_close);
+            remove.setImageTintList(ContextCompat.getColorStateList(this, R.color.agent_background));
+            remove.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            remove.setPadding(dp(4), dp(4), dp(4), dp(4));
             remove.setBackgroundResource(R.drawable.agent_bg_attachment_remove);
             remove.setContentDescription(getString(R.string.agent_attach_remove));
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(22), dp(22));
@@ -2891,6 +2972,9 @@ public final class AgentActivity extends AppCompatActivity {
             mMainHandler.removeCallbacks(flusher);
         }
         mChatContainer.removeAllViews();
+        if (mEmptyHint != null) {
+            mChatContainer.addView(mEmptyHint); // The empty-conversation hint stays first.
+        }
         mToolCards.clear();
         mToolStatusViews.clear();
         mToolCommandViews.clear();
@@ -3184,10 +3268,15 @@ public final class AgentActivity extends AppCompatActivity {
         View header = (View) statusView.getParent();
         ImageView icon = header.findViewById(R.id.agent_tool_icon);
         boolean error = "error".equals(status);
+        TextView name = header.findViewById(R.id.agent_tool_name);
+        TextView summary = header.findViewById(R.id.agent_tool_summary);
         if ("running".equals(status)) {
-            startPulse(header);
+            // One highlight sweeps across the tool name and its detail.
+            AgentMotion.startShimmer(name, header, summary);
+            AgentMotion.startShimmer(summary, header, summary);
         } else {
-            stopPulse(header);
+            AgentMotion.stopShimmer(name);
+            AgentMotion.stopShimmer(summary);
         }
         statusView.setVisibility(error ? View.VISIBLE : View.GONE);
         if (error) {
@@ -3281,7 +3370,11 @@ public final class AgentActivity extends AppCompatActivity {
     }
 
     private void startPulse(View view) {
-        if (view == null || view.getTag(R.id.agent_pulse_tag) != null) {
+        if (view instanceof TextView) {
+            AgentMotion.startShimmer((TextView) view, null, null); // Text gets a sweeping highlight.
+            return;
+        }
+        if (view == null || view.getTag(R.id.agent_pulse_tag) != null || !AgentMotion.enabled(this)) {
             return;
         }
         ObjectAnimator pulse = ObjectAnimator.ofFloat(view, View.ALPHA, 1f, 0.45f);
@@ -3295,6 +3388,9 @@ public final class AgentActivity extends AppCompatActivity {
     private void stopPulse(View view) {
         if (view == null) {
             return;
+        }
+        if (view instanceof TextView) {
+            AgentMotion.stopShimmer((TextView) view);
         }
         Object tag = view.getTag(R.id.agent_pulse_tag);
         if (tag instanceof ObjectAnimator) {
@@ -3467,7 +3563,7 @@ public final class AgentActivity extends AppCompatActivity {
 
         card.setOnClickListener(v -> {
             if (!TextUtils.isEmpty(item.content)) {
-                body.setVisibility(body.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+                AgentMotion.setExpanded(body, !AgentMotion.isExpanded(body));
             }
         });
         applyCompactionState(header, body, item, live);
@@ -3507,6 +3603,13 @@ public final class AgentActivity extends AppCompatActivity {
         header.setTextColor(ContextCompat.getColor(this, colorRes));
         if (hasSummary) {
             mMarkwon.setMarkdown(body, item.content);
+        }
+    }
+
+    /** Pressed-state ripple over a picture or file chip (foregrounds on plain views need API 23). */
+    private void setPressForeground(View view) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+            view.setForeground(ContextCompat.getDrawable(this, R.drawable.agent_fg_press));
         }
     }
 
@@ -3716,6 +3819,13 @@ public final class AgentActivity extends AppCompatActivity {
         }
     };
 
+    /** The animated dots before the status line, while the agent runs. */
+    private void showStatusDots(boolean show) {
+        if (mStatusDots != null) {
+            mStatusDots.setVisibility(show ? View.VISIBLE : View.GONE);
+        }
+    }
+
     /** While running: a pulsing "Working" line. Otherwise short messages that fade after 3s. */
     private void setStatus(final String text) {
         mMainHandler.post(() -> {
@@ -3726,10 +3836,10 @@ public final class AgentActivity extends AppCompatActivity {
             if (mRunning) {
                 mStatusText.setText(quiet ? getString(R.string.agent_status_running) : text);
                 mStatusText.setVisibility(View.VISIBLE);
-                startPulse(mStatusText);
+                showStatusDots(true);
                 return;
             }
-            stopPulse(mStatusText);
+            showStatusDots(false);
             if (quiet) {
                 mStatusText.setVisibility(View.GONE);
             } else {
@@ -3744,6 +3854,26 @@ public final class AgentActivity extends AppCompatActivity {
         if (mSendButton == null) {
             return;
         }
+        boolean ready = (mPromptInput != null && mPromptInput.getText().toString().trim().length() > 0)
+                || !mPendingAttachments.isEmpty();
+        int state = mRunning ? 2 : ready ? 1 : 0;
+        if (state == mSendState) {
+            return;
+        }
+        boolean animate = mSendState >= 0 && AgentMotion.enabled(this);
+        mSendState = state;
+        applySendButtonState();
+        if (animate) {
+            // A short "pop" as the button changes between empty, send and stop.
+            mSendButton.animate().cancel();
+            mSendButton.setScaleX(0.78f);
+            mSendButton.setScaleY(0.78f);
+            mSendButton.animate().scaleX(1f).scaleY(1f).setDuration(220)
+                    .setInterpolator(new android.view.animation.OvershootInterpolator(1.2f)).start();
+        }
+    }
+
+    private void applySendButtonState() {
         if (mRunning) {
             mSendButton.setEnabled(true);
             mSendButton.setBackgroundResource(R.drawable.agent_bg_stop_button);
@@ -3774,7 +3904,7 @@ public final class AgentActivity extends AppCompatActivity {
             if (running) {
                 setStatus(getString(R.string.agent_status_running));
             } else {
-                stopPulse(mStatusText);
+                showStatusDots(false);
             }
         });
     }
