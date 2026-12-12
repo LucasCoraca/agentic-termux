@@ -32,6 +32,8 @@ The agent talks to any **OpenAI-compatible API**: a llama.cpp / llama-swap / Oll
 - Markdown with tables and code blocks. Collapsible *Thought* sections and expandable tool cards.
 - **Image attachments** from the gallery, the camera or files, for models with vision. Vision support is detected automatically and can be overridden.
 - Edit and resend any earlier message (rolls the conversation back), retry on errors, and see live tokens per second.
+- **Several conversations at once**: start a task, open or create another conversation and start one there too. Each keeps working in the background; the conversation list shows which are *Working…* or *Need permission*, and when you come back to one it shows everything it did meanwhile.
+- **Talk to the agent while it works**: type in the message box during a run and send. The agent reads it before its next step, so you can correct or add to the task without stopping it. With the box empty the button stops the run.
 - Multiple saved conversations. History, including tool calls, is restored after the app restarts.
 - A context-window ring, `/compact`, and automatic compaction when the context fills up.
 - **Reasoning effort** per provider: *Default / Off / Low / Medium / High*. Tap the model name in the chat header to change it, along with the model. It's sent as `reasoning_effort`, and local llama.cpp servers also get `chat_template_kwargs.enable_thinking`.

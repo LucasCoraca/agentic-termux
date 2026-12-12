@@ -159,6 +159,14 @@
     <string name="agent_permission_allow_once">Allow once</string>
     <string name="agent_permission_request">Allow %1$s?</string>
     <string name="agent_permission_request_sub">%1$s · %2$s</string>
+    <string name="agent_steer">Send to the agent while it works</string>
+    <string name="agent_status_steered">Sent: the agent reads it before its next step</string>
+    <string name="agent_drawer_running">Working…</string>
+    <string name="agent_drawer_waiting">Needs permission</string>
+    <string name="agent_other_finished">“%1$s” has finished</string>
+    <string name="agent_other_failed">“%1$s” stopped with an error</string>
+    <string name="agent_other_permission">“%1$s” needs permission to go on</string>
+    <string name="agent_delete_running">Stop this conversation before deleting it</string>
     <string name="agent_subagent_message">Send it a message</string>
     <string name="agent_subagent_stop">Stop it</string>
     <string name="agent_subagent_message_title">Message to “%1$s”</string>

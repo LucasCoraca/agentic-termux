@@ -139,6 +139,55 @@ public final class AgentService extends Service {
         }
     }
 
+    /** Told about every conversation's run, shown or not: for the conversation list and notices. */
+    public interface RunsListener {
+        /** A run started or ended. */
+        default void onRunsChanged() {
+        }
+
+        /** A conversation that is not on screen finished its reply (or failed). */
+        default void onBackgroundFinished(String conversationId, boolean error) {
+        }
+
+        /** A conversation that is not on screen waits for a tool to be allowed. */
+        default void onBackgroundPermission(String conversationId, String toolName) {
+        }
+    }
+
+    /**
+     * One conversation's run. Several can be going at once; each has its own engine, stop switch
+     * and permission prompts, and reports to its log, which the chat screen reads when it shows
+     * the conversation.
+     */
+    private static final class Run {
+        final String id;
+        final AgentRunLog log;
+        final AtomicBoolean finished = new AtomicBoolean();
+        /** One permission prompt at a time: sub-agents running together wait their turn, in order. */
+        final java.util.concurrent.locks.ReentrantLock permissionLock = new java.util.concurrent.locks.ReentrantLock(true);
+        /** Bumped by Stop, so prompts still queued are dropped instead of shown. */
+        final java.util.concurrent.atomic.AtomicInteger stopCount = new java.util.concurrent.atomic.AtomicInteger();
+        /** Messages the user sent before the engine existed. */
+        final java.util.Queue<String> earlySteer = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        volatile AgentEngine engine;
+        volatile boolean running = true;
+        volatile boolean stopRequested;
+        volatile String prompt = "";
+        volatile String reply = "";
+        volatile List<Skill> skills = Collections.emptyList();
+        /** The prompt waiting for an answer, if any. Guarded by this. */
+        ToolCall pendingCall;
+        JsonObject pendingArgs;
+        PermissionCallback pendingPermission;
+        String pendingTitle;
+        Callback pendingShownTo;
+
+        Run(String id, int baseItems) {
+            this.id = id;
+            this.log = new AgentRunLog(baseItems);
+        }
+    }
+
     private static final int NOTIFICATION_ID = 0x2A67;
     private static final String CHANNEL_ID = "agent";
     /** Alerting channel: reply finished / approval needed while the agent screen is not visible. */
@@ -162,12 +211,20 @@ public final class AgentService extends Service {
         }
     }
 
-    /** Tool waiting for the user's approval, or null. */
-    private volatile String mPendingPermissionTool;
-
+    /** Shows that a run waits for approval: in the ongoing notification, or as an alert when the app is away. */
     private void showPermissionNotice() {
-        String tool = mPendingPermissionTool;
-        if (tool == null) {
+        Run waiting = null;
+        String tool = null;
+        for (Run run : mRuns.values()) {
+            synchronized (run) {
+                if (run.pendingCall != null) {
+                    waiting = run;
+                    tool = run.pendingCall.name();
+                    break;
+                }
+            }
+        }
+        if (waiting == null) {
             return;
         }
         if (sUiVisible) {
@@ -183,8 +240,9 @@ public final class AgentService extends Service {
                     getString(R.string.agent_notification_running_text),
                     true);
             postAlert(
+                    waiting.id,
                     getString(R.string.agent_notification_permission_title),
-                    preview(mRunPrompt),
+                    preview(waiting.prompt),
                     getString(R.string.agent_notification_permission_tool, tool));
         }
     }
@@ -196,8 +254,6 @@ public final class AgentService extends Service {
         }
     }
 
-    private volatile String mRunPrompt = "";
-    private volatile String mRunReply = "";
     private static final long WAKE_LOCK_TIMEOUT_MILLIS = 12L * 60L * 60L * 1000L;
 
     public static final String MODE_ASK = "ask";
@@ -211,37 +267,33 @@ public final class AgentService extends Service {
     private static volatile String sPendingConversationId;
     private static volatile String sPendingPermissionMode;
     private static volatile Callback sPendingCallback;
+    private static volatile int sPendingBaseItems;
 
     private final Map<String, Session> mSessions = new HashMap<>();
     private final Map<String, String> mPermissionModes = new ConcurrentHashMap<>();
     private volatile String mActiveConversationId = "";
     private final Set<String> mAlwaysAllowedTools = Collections.synchronizedSet(new HashSet<>());
-    private final ExecutorService mExecutor = Executors.newSingleThreadExecutor(runnable -> {
+    /** Runs by conversation id: the ones going on, and finished ones no screen has shown yet. */
+    private final Map<String, Run> mRuns = new ConcurrentHashMap<>();
+    private static volatile RunsListener mRunsListener;
+    private final ExecutorService mExecutor = Executors.newCachedThreadPool(runnable -> {
         Thread thread = new Thread(runnable, "agent-service-engine");
         thread.setDaemon(true);
         return thread;
     });
     private final Object mRunLock = new Object();
 
+    /** The chat screen, which shows the conversation {@link #mActiveConversationId}. */
     private volatile Callback mCallback;
-    private volatile AgentEngine mEngine;
-    private volatile boolean mRunning;
     private volatile boolean mDestroyed;
-    private final AtomicBoolean mRunFinished = new AtomicBoolean(true);
-    private final AtomicReference<PermissionCallback> mPendingPermission = new AtomicReference<>();
     private PowerManager.WakeLock mWakeLock;
 
-    public static void start(
-            Context context,
-            String prompt,
-            AgentConfig config,
-            String conversationId,
-            String permissionMode,
-            Callback callback) {
-        start(context, prompt, null, config, conversationId, permissionMode, callback);
-    }
-
-    /** @param images paths of attached image files, sent to vision models */
+    /**
+     * Starts a run in a conversation; other conversations' runs keep going.
+     *
+     * @param images paths of attached image files, sent to vision models
+     * @param baseItems how many items the conversation has now, before the run adds its own
+     */
     public static void start(
             Context context,
             String prompt,
@@ -249,13 +301,11 @@ public final class AgentService extends Service {
             AgentConfig config,
             String conversationId,
             String permissionMode,
+            int baseItems,
             Callback callback) {
         AgentService service = sInstance;
         if (service != null && !service.mDestroyed) {
-            if (callback != null) {
-                service.setCallback(callback);
-            }
-            service.sendPrompt(prompt, images, config, conversationId, permissionMode);
+            service.sendPrompt(prompt, images, config, conversationId, permissionMode, baseItems, callback);
             return;
         }
         synchronized (AgentService.class) {
@@ -264,6 +314,7 @@ public final class AgentService extends Service {
             sPendingConfig = config;
             sPendingConversationId = conversationId;
             sPendingPermissionMode = permissionMode;
+            sPendingBaseItems = baseItems;
             sPendingCallback = callback;
         }
         ContextCompat.startForegroundService(context, new Intent(context, AgentService.class));
@@ -284,19 +335,7 @@ public final class AgentService extends Service {
         sInstance = this;
         createNotificationChannel();
         runStartForeground();
-        attachPendingCallback();
         handlePending();
-    }
-
-    private void attachPendingCallback() {
-        Callback callback;
-        synchronized (AgentService.class) {
-            callback = sPendingCallback;
-            sPendingCallback = null;
-        }
-        if (callback != null && mCallback == null) {
-            mCallback = callback;
-        }
     }
 
     @Override
@@ -310,9 +349,11 @@ public final class AgentService extends Service {
     public void onDestroy() {
         // Stop MCP server processes / sessions with the service.
         new Thread(() -> AgentExtensions.get(getApplicationContext()).hub().closeAll(), "mcp-close").start();
-        AgentEngine engine = mEngine;
-        if (engine != null) {
-            engine.cancel();
+        for (Run run : mRuns.values()) {
+            AgentEngine engine = run.engine;
+            if (engine != null) {
+                engine.cancel();
+            }
         }
         mExecutor.shutdownNow();
         releaseWakeLock();
@@ -329,22 +370,90 @@ public final class AgentService extends Service {
         return null;
     }
 
-    public void setCallback(Callback callback) {
-        if (callback == null) {
-            PermissionCallback pendingPermission = mPendingPermission.getAndSet(null);
-            if (pendingPermission != null) {
-                pendingPermission.deny();
+    /**
+     * The chat screen now shows this conversation. If it has a run (going on, or finished unseen),
+     * the screen is first given the whole run so far, then what comes next; a permission prompt
+     * waiting for an answer is shown again. Call {@link #runBaseItems} first to know where the
+     * replay starts from.
+     */
+    public void attach(String conversationId, Callback callback) {
+        String id = conversationId == null ? "" : conversationId;
+        for (Run other : mRuns.values()) {
+            if (!other.id.equals(id)) {
+                detach(other, callback);
             }
         }
+        mActiveConversationId = id;
         mCallback = callback;
+        Run run = mRuns.get(id);
+        if (run != null && callback != null) {
+            run.log.attach(callback);
+            presentPermission(run);
+        }
     }
 
-    public Callback getCallback() {
-        return mCallback;
+    /** The chat screen went away or shows another conversation: runs go on, unwatched. */
+    public void detach(Callback callback) {
+        for (Run run : mRuns.values()) {
+            detach(run, callback);
+        }
+        if (mCallback == callback) {
+            mCallback = null;
+        }
     }
 
-    public void setActiveConversation(String conversationId) {
-        mActiveConversationId = conversationId == null ? "" : conversationId;
+    private void detach(Run run, Callback callback) {
+        if (!run.running && run.log.live() == callback) {
+            // It ended on a screen that may not have saved it yet: keep it until one has.
+            run.log.save(this, run.id);
+        }
+        run.log.detach(callback);
+        synchronized (run) {
+            if (run.pendingShownTo == callback) {
+                run.pendingShownTo = null; // Shown again when the conversation is opened.
+            }
+        }
+    }
+
+    /**
+     * How many items the conversation had when its current run started, or -1 if it has no run
+     * the screen still needs to show. The screen cuts the conversation back to that before
+     * {@link #attach} replays the run.
+     */
+    public int runBaseItems(String conversationId) {
+        Run run = mRuns.get(conversationId == null ? "" : conversationId);
+        return run == null ? -1 : run.log.baseItems();
+    }
+
+    /** The screen has shown the conversation's finished run and saved it: forget the run. */
+    public void consumeRun(String conversationId) {
+        String id = conversationId == null ? "" : conversationId;
+        Run run = mRuns.get(id);
+        if (run != null && !run.running) {
+            mRuns.remove(id, run);
+            AgentRunLog.delete(this, id);
+        }
+    }
+
+    /** Whether this conversation's run waits for the user to allow a tool. */
+    public boolean isWaitingForPermission(String conversationId) {
+        Run run = mRuns.get(conversationId == null ? "" : conversationId);
+        if (run == null) {
+            return false;
+        }
+        synchronized (run) {
+            return run.pendingCall != null;
+        }
+    }
+
+    public static void setRunsListener(RunsListener listener) {
+        mRunsListener = listener;
+    }
+
+    public static void clearRunsListener(RunsListener listener) {
+        if (mRunsListener == listener) {
+            mRunsListener = null;
+        }
     }
 
     public String getActiveConversationId() {
@@ -387,32 +496,85 @@ public final class AgentService extends Service {
         return TokenEstimator.session(session, 0);
     }
 
-    public boolean isRunning() {
-        return mRunning;
+    /** Whether this conversation has a run going on. */
+    public boolean isRunning(String conversationId) {
+        Run run = mRuns.get(conversationId == null ? "" : conversationId);
+        return run != null && run.running;
+    }
+
+    /** Whether any conversation has a run going on. */
+    public boolean isAnyRunning() {
+        for (Run run : mRuns.values()) {
+            if (run.running) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Gives the conversation's running agent a message from the user: it reads it before its next
+     * step and the chat shows it then. False if the conversation is not running.
+     */
+    public boolean steer(String conversationId, String text) {
+        Run run = mRuns.get(conversationId == null ? "" : conversationId);
+        if (run == null || !run.running || TextUtils.isEmpty(text)) {
+            return false;
+        }
+        AgentEngine engine = run.engine;
+        if (engine != null) {
+            engine.steer("user", text);
+        } else {
+            run.earlySteer.add(text); // Still connecting: handed over when the engine starts.
+        }
+        return true;
     }
 
     /** Gives a running sub-agent a message from the user; false if it is no longer running. */
     public boolean steerSubAgent(String agentId, String text) {
-        AgentEngine engine = mEngine;
-        return engine != null && engine.subAgents().steerFromUser(agentId, text);
+        for (Run run : mRuns.values()) {
+            AgentEngine engine = run.engine;
+            if (run.running && engine != null && engine.subAgents().steerFromUser(agentId, text)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Stops one sub-agent and leaves the rest of the run going; false if it is no longer running. */
     public boolean stopSubAgent(String agentId) {
-        AgentEngine engine = mEngine;
-        return engine != null && engine.subAgents().stopFromUser(agentId);
+        for (Run run : mRuns.values()) {
+            AgentEngine engine = run.engine;
+            if (run.running && engine != null && engine.subAgents().stopFromUser(agentId)) {
+                return true;
+            }
+        }
+        return false;
     }
 
-    public void stop() {
-        mStopCount.incrementAndGet();
-        AgentEngine engine = mEngine;
+    /** Stops this conversation's run; the others go on. */
+    public void stop(String conversationId) {
+        Run run = mRuns.get(conversationId == null ? "" : conversationId);
+        if (run == null) {
+            return;
+        }
+        run.stopRequested = true;
+        run.stopCount.incrementAndGet();
+        AgentEngine engine = run.engine;
         if (engine != null) {
             engine.cancel();
+        }
+        PermissionCallback pending;
+        synchronized (run) {
+            pending = run.pendingPermission;
+        }
+        if (pending != null) {
+            pending.deny(); // Nothing stays waiting on a prompt of a stopped run.
         }
     }
 
     public void clearConversation(String conversationId) {
-        if (mRunning || mDestroyed) {
+        if (isRunning(conversationId) || mDestroyed) {
             return;
         }
         synchronized (mSessions) {
@@ -428,58 +590,61 @@ public final class AgentService extends Service {
         }
     }
 
-    public void sendPrompt(String prompt, AgentConfig config, String conversationId, String permissionMode) {
-        sendPrompt(prompt, null, config, conversationId, permissionMode);
-    }
-
-    public void sendPrompt(String prompt, List<String> images, AgentConfig config, String conversationId, String permissionMode) {
+    public void sendPrompt(String prompt, List<String> images, AgentConfig config, String conversationId,
+                           String permissionMode, int baseItems, Callback callback) {
         if (mDestroyed || TextUtils.isEmpty(prompt) || config == null) {
             return;
         }
+        final String id = conversationId == null ? "" : conversationId;
+        final Run run;
         synchronized (mRunLock) {
-            if (mRunning) {
+            Run old = mRuns.get(id);
+            if (old != null && old.running) {
                 return;
             }
-            mRunning = true;
+            run = new Run(id, baseItems);
+            mRuns.put(id, run);
         }
-        mActiveConversationId = conversationId == null ? "" : conversationId;
-        setPermissionMode(mActiveConversationId, permissionMode);
-        mRunPrompt = prompt;
-        mRunReply = "";
+        AgentRunLog.delete(this, id);
+        setPermissionMode(id, permissionMode);
+        run.prompt = prompt;
         cancelAlert(this);
-        mRunFinished.set(false);
         startForegroundNotification(
                 getString(R.string.agent_notification_running_title),
                 getString(R.string.agent_notification_running_text),
                 true);
         acquireWakeLock();
-        Callback callback = mCallback;
         if (callback != null) {
-            callback.onRunningChanged(true);
-            callback.onStatus(getString(R.string.agent_status_running));
+            // The screen that sent the prompt is showing this conversation.
+            attach(id, callback);
         }
+        run.log.onRunningChanged(true);
+        run.log.onStatus(getString(R.string.agent_status_running));
+        notifyRunsChanged();
         try {
             boolean compactOnly = COMPACT_COMMAND.equalsIgnoreCase(prompt.trim());
-            mExecutor.execute(() -> runEngine(prompt, images, config, compactOnly));
+            mExecutor.execute(() -> runEngine(run, prompt, images, config, compactOnly));
         } catch (Exception e) {
-            Callback errorCallback = mCallback;
-            if (errorCallback != null) {
-                errorCallback.onError(errorMessage(e));
-            }
-            completeRun(getString(R.string.agent_status_stopped), true);
+            run.log.onError(errorMessage(e));
+            completeRun(run, getString(R.string.agent_status_stopped), true);
         }
     }
 
-    private volatile List<Skill> mRunSkills = Collections.emptyList();
+    private void notifyRunsChanged() {
+        RunsListener listener = mRunsListener;
+        if (listener != null) {
+            listener.onRunsChanged();
+        }
+    }
 
-    private void runEngine(String prompt, List<String> imagePaths, AgentConfig config, boolean compactOnly) {
+    private void runEngine(final Run run, String prompt, List<String> imagePaths, AgentConfig config, boolean compactOnly) {
         // MCP servers and skills: connect (first run / after config changes) and describe them.
         AgentExtensions extensions = AgentExtensions.get(this);
         List<Skill> skills = Collections.emptyList();
         final String shownPrompt = prompt;
         if (!compactOnly) {
             if (extensions.needsConnecting()) {
-                Callback cb = mCallback;
+                Callback cb = run.log;
                 if (cb != null) {
                     cb.onStatus(getString(R.string.agent_status_mcp_connecting));
                 }
@@ -523,12 +688,12 @@ public final class AgentService extends Service {
                 }
             } catch (java.io.IOException ignored) {
             }
-            Callback cb = mCallback;
+            Callback cb = run.log;
             if (cb != null) {
                 cb.onStatus(getString(R.string.agent_status_running));
             }
         }
-        mRunSkills = skills;
+        run.skills = skills;
         if (config.contextWindow() <= 0) {
             // Unknown window (no override, nothing cached yet): ask the server once.
             int detected = AgentContextWindows.detect(this, config.baseUrl(), config.apiKey(), config.model());
@@ -558,21 +723,27 @@ public final class AgentService extends Service {
         }
         AgentEngine engine;
         try {
-            engine = createEngine(config);
+            engine = createEngine(run, config);
         } catch (Exception e) {
-            Callback callback = mCallback;
+            Callback callback = run.log;
             if (callback != null) {
                 callback.onError(errorMessage(e));
             }
-            completeRun(getString(R.string.agent_status_stopped), true);
+            completeRun(run, getString(R.string.agent_status_stopped), true);
             return;
         }
-        mEngine = engine;
+        run.engine = engine;
+        if (run.stopRequested) {
+            engine.cancel(); // Stopped while it was still connecting.
+        }
+        for (String early; (early = run.earlySteer.poll()) != null; ) {
+            engine.steer("user", early);
+        }
         try {
             AgentListener listener = new AgentListener() {
                 @Override
                 public void onUserMessage(String userPrompt) {
-                    Callback callback = mCallback;
+                    Callback callback = run.log;
                     if (callback != null) {
                         // A /skill command is expanded for the model; show what the user typed.
                         callback.onUserMessage(shownPrompt != null ? shownPrompt : userPrompt);
@@ -580,8 +751,15 @@ public final class AgentService extends Service {
                 }
 
                 @Override
+                public void onSteerMessage(String from, String text) {
+                    if ("user".equals(from)) {
+                        run.log.onUserMessage(text); // Shown where the agent read it.
+                    }
+                }
+
+                @Override
                 public void onStep(int step) {
-                    Callback callback = mCallback;
+                    Callback callback = run.log;
                     if (callback != null) {
                         callback.onStep(step);
                     }
@@ -589,7 +767,7 @@ public final class AgentService extends Service {
 
                 @Override
                 public void onAssistantTextDelta(String delta) {
-                    Callback callback = mCallback;
+                    Callback callback = run.log;
                     if (callback != null) {
                         callback.onAssistantTextDelta(delta);
                     }
@@ -597,7 +775,7 @@ public final class AgentService extends Service {
 
                 @Override
                 public void onReasoningDelta(String delta) {
-                    Callback callback = mCallback;
+                    Callback callback = run.log;
                     if (callback != null) {
                         callback.onReasoningDelta(delta);
                     }
@@ -605,7 +783,7 @@ public final class AgentService extends Service {
 
                 @Override
                 public void onToolCallStart(String id, String name) {
-                    Callback callback = mCallback;
+                    Callback callback = run.log;
                     if (callback != null) {
                         callback.onToolCallStart(id, name);
                     }
@@ -613,7 +791,7 @@ public final class AgentService extends Service {
 
                 @Override
                 public void onToolCallArgsComplete(String id, String toolName, String args) {
-                    Callback callback = mCallback;
+                    Callback callback = run.log;
                     if (callback != null) {
                         callback.onToolCallArgsComplete(id, toolName, args);
                     }
@@ -621,7 +799,7 @@ public final class AgentService extends Service {
 
                 @Override
                 public void onCommandOutput(String toolCallId, String toolName, String delta) {
-                    Callback callback = mCallback;
+                    Callback callback = run.log;
                     if (callback != null) {
                         callback.onCommandOutput(toolCallId, toolName, delta);
                     }
@@ -629,7 +807,7 @@ public final class AgentService extends Service {
 
                 @Override
                 public void onCommandErrorOutput(String toolCallId, String toolName, String delta) {
-                    Callback callback = mCallback;
+                    Callback callback = run.log;
                     if (callback != null) {
                         callback.onCommandErrorOutput(toolCallId, toolName, delta);
                     }
@@ -638,7 +816,7 @@ public final class AgentService extends Service {
                 @Override
                 public void onToolImage(String toolCallId, String toolName, String dataUrl) {
                     String path = AgentConversations.saveSeenImage(AgentService.this, dataUrl);
-                    Callback callback = mCallback;
+                    Callback callback = run.log;
                     if (path != null && callback != null) {
                         callback.onToolImage(toolCallId, toolName, path);
                     }
@@ -646,7 +824,7 @@ public final class AgentService extends Service {
 
                 @Override
                 public void onToolResult(String toolCallId, String toolName, String result) {
-                    Callback callback = mCallback;
+                    Callback callback = run.log;
                     if (callback != null) {
                         callback.onToolResult(toolCallId, toolName, result);
                     }
@@ -654,12 +832,12 @@ public final class AgentService extends Service {
 
                 @Override
                 public void onComplete(String finalContent) {
-                    mRunReply = finalContent == null ? "" : finalContent;
-                    Callback callback = mCallback;
+                    run.reply = finalContent == null ? "" : finalContent;
+                    Callback callback = run.log;
                     if (callback != null) {
                         callback.onComplete(finalContent);
                     }
-                    completeRun(
+                    completeRun(run, 
                             engine.isCancelled()
                                     ? getString(R.string.agent_status_stopped)
                                     : getString(R.string.agent_status_done),
@@ -672,7 +850,7 @@ public final class AgentService extends Service {
                             getString(R.string.agent_notification_running_title),
                             getString(R.string.agent_status_retrying_short, attempt, maxAttempts),
                             true);
-                    Callback callback = mCallback;
+                    Callback callback = run.log;
                     if (callback != null) {
                         callback.onRetry(attempt, maxAttempts, delayMs, errorMessage(error));
                     }
@@ -680,17 +858,17 @@ public final class AgentService extends Service {
 
                 @Override
                 public void onError(Throwable error) {
-                    mRunReply = errorMessage(error);
-                    Callback callback = mCallback;
+                    run.reply = errorMessage(error);
+                    Callback callback = run.log;
                     if (callback != null) {
                         callback.onError(errorMessage(error));
                     }
-                    completeRun(getString(R.string.agent_status_stopped), true);
+                    completeRun(run, getString(R.string.agent_status_stopped), true);
                 }
 
                 @Override
                 public void onGenerationStats(double tokensPerSecond, long outputTokens) {
-                    Callback callback = mCallback;
+                    Callback callback = run.log;
                     if (callback != null) {
                         callback.onGenerationStats(tokensPerSecond, outputTokens);
                     }
@@ -698,7 +876,7 @@ public final class AgentService extends Service {
 
                 @Override
                 public void onContextUsage(long usedTokens, long contextWindow, boolean exact) {
-                    Callback callback = mCallback;
+                    Callback callback = run.log;
                     if (callback != null) {
                         callback.onContextUsage(usedTokens, contextWindow, exact);
                     }
@@ -710,7 +888,7 @@ public final class AgentService extends Service {
                             getString(R.string.agent_notification_running_title),
                             getString(R.string.agent_status_compacting),
                             true);
-                    Callback callback = mCallback;
+                    Callback callback = run.log;
                     if (callback != null) {
                         callback.onStatus(getString(R.string.agent_status_compacting));
                         callback.onCompactionStart(automatic);
@@ -720,7 +898,7 @@ public final class AgentService extends Service {
                 @Override
                 public void onCompactionComplete(long tokensBefore, long tokensAfter, String summary) {
                     restoreRunningStatus();
-                    Callback callback = mCallback;
+                    Callback callback = run.log;
                     if (callback != null) {
                         callback.onCompactionComplete(tokensBefore, tokensAfter, summary);
                     }
@@ -729,7 +907,7 @@ public final class AgentService extends Service {
                 @Override
                 public void onCompactionFailed(String message) {
                     restoreRunningStatus();
-                    Callback callback = mCallback;
+                    Callback callback = run.log;
                     if (callback != null) {
                         callback.onCompactionFailed(message);
                     }
@@ -740,15 +918,17 @@ public final class AgentService extends Service {
             } else {
                 engine.run(prompt, images, listener);
             }
-            completeRun(getString(R.string.agent_status_done), false);
+            completeRun(run, getString(R.string.agent_status_done), false);
         } catch (Exception e) {
-            Callback callback = mCallback;
+            Callback callback = run.log;
             if (callback != null) {
                 callback.onError(errorMessage(e));
             }
-            completeRun(getString(R.string.agent_status_stopped), true);
+            completeRun(run, getString(R.string.agent_status_stopped), true);
         } finally {
-            mEngine = null;
+            run.engine = null;
+            // The main browser is free for another conversation; a browser of its own goes away.
+            com.termux.app.browser.BrowserTool.runFinished(run.id);
         }
     }
 
@@ -757,40 +937,50 @@ public final class AgentService extends Service {
                 getString(R.string.agent_notification_running_title),
                 getString(R.string.agent_notification_running_text),
                 true);
-        Callback callback = mCallback;
-        if (callback != null) {
-            callback.onStatus(getString(R.string.agent_status_running));
-        }
     }
 
-    private void completeRun(String status, boolean error) {
-        if (!mRunFinished.compareAndSet(false, true)) {
+    private void completeRun(Run run, String status, boolean error) {
+        if (!run.finished.compareAndSet(false, true)) {
             return;
         }
+        boolean shown;
         synchronized (mRunLock) {
-            mRunning = false;
-        }
-        releaseWakeLock();
-        stopForegroundCompat();
-        boolean stoppedByUser = !error && getString(R.string.agent_status_stopped).equals(status);
-        if (!sUiVisible && !stoppedByUser) {
-            String text = preview(mRunReply);
-            if (TextUtils.isEmpty(text)) {
-                text = status;
+            run.running = false;
+            shown = run.log.live() != null;
+            if (!isAnyRunning()) {
+                releaseWakeLock();
+                stopForegroundCompat();
             }
-            postAlert(
-                    getString(error ? R.string.agent_notification_error_title : R.string.agent_notification_reply_title),
-                    preview(mRunPrompt),
-                    text);
         }
-        Callback callback = mCallback;
-        if (callback != null) {
-            callback.onRunningChanged(false);
-            callback.onStatus(status);
+        run.log.onRunningChanged(false);
+        run.log.onStatus(status);
+        boolean stoppedByUser = !error && getString(R.string.agent_status_stopped).equals(status);
+        if (!shown) {
+            // Nobody saw it end: keep it until the conversation is opened.
+            run.log.save(this, run.id);
         }
+        if (!stoppedByUser) {
+            if (!sUiVisible) {
+                String text = preview(run.reply);
+                if (TextUtils.isEmpty(text)) {
+                    text = status;
+                }
+                postAlert(
+                        run.id,
+                        getString(error ? R.string.agent_notification_error_title : R.string.agent_notification_reply_title),
+                        preview(run.prompt),
+                        text);
+            } else if (!shown) {
+                RunsListener listener = mRunsListener;
+                if (listener != null) {
+                    listener.onBackgroundFinished(run.id, error);
+                }
+            }
+        }
+        notifyRunsChanged();
     }
 
-    private AgentEngine createEngine(AgentConfig config) {
+    private AgentEngine createEngine(final Run run, AgentConfig config) {
         ToolRegistry registry = new ToolRegistry();
         registry.add(new ShellTool());
         registry.add(new ReadTool());
@@ -800,9 +990,9 @@ public final class AgentService extends Service {
         registry.add(new com.termux.agent.core.tool.AgentTool());
         registry.add(new com.termux.agent.core.tool.SubAgentsTool());
         if (AgentPrefs.get(this).getBoolean(AgentPrefs.BROWSER, true)) {
-            registry.add(new com.termux.app.browser.BrowserTool(this));
+            registry.add(new com.termux.app.browser.BrowserTool(this, run.id, preview(run.prompt)));
         }
-        List<Skill> skills = mRunSkills;
+        List<Skill> skills = run.skills;
         if (skills != null && !skills.isEmpty()) {
             registry.add(new SkillTool(skills));
         }
@@ -817,7 +1007,7 @@ public final class AgentService extends Service {
                 .build();
         Session session;
         synchronized (mSessions) {
-            String id = mActiveConversationId;
+            String id = run.id;
             session = mSessions.get(id);
             if (session == null) {
                 session = new Session(id);
@@ -836,7 +1026,7 @@ public final class AgentService extends Service {
                 new OpenAiClient(httpClient, config),
                 registry,
                 new ProcessCommandRunner(termuxShellPath(), shellEnv()),
-                this::askPermission,
+                (call, args) -> askPermission(run, call, args),
                 session);
         // Each sub-agent gets its own browser, freed when it finishes.
         engine.setSubAgentHooks(new AgentEngine.SubAgentHooks() {
@@ -852,9 +1042,8 @@ public final class AgentService extends Service {
 
             @Override
             public void onSubAgentState(String id, String title, String callId, String state) {
-                Callback callback = mCallback;
-                if (callback != null && callId != null) {
-                    callback.onSubAgentState(callId, id, title, state);
+                if (callId != null) {
+                    run.log.onSubAgentState(callId, id, title, state);
                 }
             }
         });
@@ -880,66 +1069,80 @@ public final class AgentService extends Service {
         return engine;
     }
 
-    /** One permission prompt at a time: sub-agents running together wait their turn, in order. */
-    private final java.util.concurrent.locks.ReentrantLock mPermissionLock = new java.util.concurrent.locks.ReentrantLock(true);
-    /** Bumped by Stop, so prompts still queued are dropped instead of shown. */
-    private final java.util.concurrent.atomic.AtomicInteger mStopCount = new java.util.concurrent.atomic.AtomicInteger();
-
-    private PermissionDecision askPermission(ToolCall call, JsonObject args) {
-        if (autoAllowed(call)) {
+    private PermissionDecision askPermission(Run run, ToolCall call, JsonObject args) {
+        if (autoAllowed(run, call)) {
             return PermissionDecision.allow();
         }
-        int stops = mStopCount.get();
+        int stops = run.stopCount.get();
         try {
-            mPermissionLock.lockInterruptibly();
+            run.permissionLock.lockInterruptibly();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return PermissionDecision.deny("interrupted");
         }
         try {
-            if (mStopCount.get() != stops) {
+            if (run.stopCount.get() != stops) {
                 return PermissionDecision.deny("stopped by user");
             }
             // "Always allow" or the free mode may have been chosen while this one waited.
-            if (autoAllowed(call)) {
+            if (autoAllowed(run, call)) {
                 return PermissionDecision.allow();
             }
-            return askPermissionNow(call, args);
+            return askPermissionNow(run, call, args);
         } finally {
-            mPermissionLock.unlock();
+            run.permissionLock.unlock();
         }
     }
 
-    private boolean autoAllowed(ToolCall call) {
-        return MODE_FREE.equals(mPermissionModes.get(mActiveConversationId))
+    private boolean autoAllowed(Run run, ToolCall call) {
+        return MODE_FREE.equals(mPermissionModes.get(run.id))
                 || mAlwaysAllowedTools.contains(call.name())
                 || AgentExtensions.get(this).plugins().autoApproved(call.name())
+                // Starting or managing a sub-agent runs nothing; its own calls still ask.
                 || com.termux.agent.core.tool.AgentTool.NAME.equals(call.name())
                 || com.termux.agent.core.tool.SubAgentsTool.NAME.equals(call.name())
+                // Only reads the skill's instructions.
                 || SkillTool.NAME.equals(call.name());
     }
 
-    private PermissionDecision askPermissionNow(ToolCall call, JsonObject args) {
-        if (MODE_FREE.equals(mPermissionModes.get(mActiveConversationId))) {
-            return PermissionDecision.allow();
+    /**
+     * Shows the run's waiting prompt on the screen, if the screen shows this conversation and has
+     * not been shown it yet.
+     */
+    private void presentPermission(Run run) {
+        ToolCall call;
+        JsonObject args;
+        PermissionCallback permission;
+        String title;
+        Callback screen = run.log.live();
+        synchronized (run) {
+            if (run.pendingCall == null || screen == null || run.pendingShownTo == screen) {
+                return;
+            }
+            run.pendingShownTo = screen;
+            call = run.pendingCall;
+            args = run.pendingArgs;
+            permission = run.pendingPermission;
+            title = run.pendingTitle;
         }
-        if (mAlwaysAllowedTools.contains(call.name()) || AgentExtensions.get(this).plugins().autoApproved(call.name())) {
-            return PermissionDecision.allow();
+        // The screen asks which sub-agent this thread runs; here it may be the main thread.
+        String before = com.termux.agent.core.tool.AgentTool.currentTitle();
+        com.termux.agent.core.tool.AgentTool.enter(title);
+        try {
+            screen.onStatus(getString(R.string.agent_status_permission));
+            screen.onPermissionRequest(call, args, permission);
+        } catch (Exception e) {
+            permission.deny();
+        } finally {
+            if (before == null) {
+                com.termux.agent.core.tool.AgentTool.leave();
+            } else {
+                com.termux.agent.core.tool.AgentTool.enter(before);
+            }
         }
-        if (com.termux.agent.core.tool.AgentTool.NAME.equals(call.name())
-                || com.termux.agent.core.tool.SubAgentsTool.NAME.equals(call.name())) {
-            return PermissionDecision.allow(); // Starting one runs nothing; its own calls still ask.
-        }
-        if (SkillTool.NAME.equals(call.name())) {
-            return PermissionDecision.allow(); // Only reads the skill's instructions.
-        }
-        Callback callback = mCallback;
-        if (callback == null) {
-            return PermissionDecision.deny("no UI available to grant permission");
-        }
-        callback.onStatus(getString(R.string.agent_status_permission));
-        mPendingPermissionTool = call.name();
-        showPermissionNotice();
+    }
+
+    private PermissionDecision askPermissionNow(final Run run, final ToolCall call, JsonObject args) {
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<PermissionDecision> decision = new AtomicReference<>(
                 PermissionDecision.deny("permission timeout"));
@@ -959,28 +1162,42 @@ public final class AgentService extends Service {
                 latch.countDown();
             }
         };
-        mPendingPermission.set(permissionCallback);
-        try {
-            callback.onPermissionRequest(call, args, permissionCallback);
-        } catch (Exception e) {
-            mPendingPermission.compareAndSet(permissionCallback, null);
-            mPendingPermissionTool = null;
-            cancelAlert(this);
-            return PermissionDecision.deny("permission UI failed: " + e.getMessage());
+        boolean shown = run.log.live() != null;
+        synchronized (run) {
+            run.pendingCall = call;
+            run.pendingArgs = args;
+            run.pendingPermission = permissionCallback;
+            run.pendingTitle = com.termux.agent.core.tool.AgentTool.currentTitle();
+            run.pendingShownTo = null;
+        }
+        showPermissionNotice();
+        presentPermission(run);
+        if (!shown && sUiVisible) {
+            // The app is open on another conversation: say that this one waits.
+            RunsListener listener = mRunsListener;
+            if (listener != null) {
+                listener.onBackgroundPermission(run.id, call.name());
+            }
         }
         try {
-            if (!latch.await(5, TimeUnit.MINUTES)) {
+            // A conversation nobody is looking at gets longer before the request lapses.
+            if (!latch.await(shown ? 5 : 30, TimeUnit.MINUTES)) {
                 return PermissionDecision.deny("permission timeout");
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return PermissionDecision.deny("interrupted");
         } finally {
-            mPendingPermission.compareAndSet(permissionCallback, null);
-            mPendingPermissionTool = null;
+            synchronized (run) {
+                run.pendingCall = null;
+                run.pendingArgs = null;
+                run.pendingPermission = null;
+                run.pendingTitle = null;
+                run.pendingShownTo = null;
+            }
             cancelAlert(this);
         }
-        callback.onStatus(getString(R.string.agent_status_running));
+        run.log.onStatus(getString(R.string.agent_status_running));
         startForegroundNotification(
                 getString(R.string.agent_notification_running_title),
                 getString(R.string.agent_notification_running_text),
@@ -994,20 +1211,25 @@ public final class AgentService extends Service {
         AgentConfig config;
         String conversationId;
         String permissionMode;
+        int baseItems;
+        Callback callback;
         synchronized (AgentService.class) {
             prompt = sPendingPrompt;
             images = sPendingImages;
-            sPendingImages = null;
             config = sPendingConfig;
             conversationId = sPendingConversationId;
             permissionMode = sPendingPermissionMode;
+            baseItems = sPendingBaseItems;
+            callback = sPendingCallback;
             sPendingPrompt = null;
+            sPendingImages = null;
             sPendingConfig = null;
             sPendingConversationId = null;
             sPendingPermissionMode = null;
+            sPendingCallback = null;
         }
         if (prompt != null && config != null) {
-            sendPrompt(prompt, images, config, conversationId, permissionMode);
+            sendPrompt(prompt, images, config, conversationId, permissionMode, baseItems, callback);
         }
     }
 
@@ -1070,7 +1292,7 @@ public final class AgentService extends Service {
         return plain.length() > 600 ? plain.substring(0, 600) + "…" : plain;
     }
 
-    private void postAlert(String title, String conversation, String text) {
+    private void postAlert(String conversationId, String title, String conversation, String text) {
         if (mDestroyed) {
             return;
         }
@@ -1080,7 +1302,7 @@ public final class AgentService extends Service {
         }
         Intent intent = new Intent(this, AgentActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra(EXTRA_CONVERSATION_ID, mActiveConversationId);
+                .putExtra(EXTRA_CONVERSATION_ID, conversationId);
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             flags |= PendingIntent.FLAG_IMMUTABLE;

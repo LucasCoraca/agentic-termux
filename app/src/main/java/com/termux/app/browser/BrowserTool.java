@@ -26,6 +26,7 @@ public final class BrowserTool implements Tool {
     private final Context mContext;
     private final AgentBrowser mBrowser;
     private final ToolSpec mSpec;
+    private String mLabel = "";
     /** Sub-agents' titles by agent id, for their browsers' labels. */
     private static final java.util.Map<String, String> sTitles = new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -40,14 +41,61 @@ public final class BrowserTool implements Tool {
         AgentBrowser.agentFinished(agentId);
     }
 
+    /** The conversation whose main agent drives the main browser now, or null. */
+    private static String sMainOwner;
+    /** The conversation this tool works for, or null. */
+    private final String mRunId;
+
+    /**
+     * Whether this conversation's main agent drives the main browser: the first one to use it
+     * while it is free. Conversations running at the same time each need a page of their own.
+     */
+    private static synchronized boolean ownsMain(String runId) {
+        if (sMainOwner == null) {
+            sMainOwner = runId;
+        }
+        return sMainOwner.equals(runId);
+    }
+
+    private static String ownBrowserId(String runId) {
+        return "conversation-" + runId;
+    }
+
+    /** A conversation's run ended: the main browser is free again, and a browser of its own is freed. */
+    public static void runFinished(String runId) {
+        if (runId == null) {
+            return;
+        }
+        synchronized (BrowserTool.class) {
+            if (runId.equals(sMainOwner)) {
+                sMainOwner = null;
+            }
+        }
+        if (sTitles.remove(ownBrowserId(runId)) != null) {
+            AgentBrowser.agentFinished(ownBrowserId(runId));
+        }
+    }
+
     /** Runs one call on another agent's browser. */
     private BrowserTool(Context context, AgentBrowser browser, ToolSpec spec) {
         mContext = context;
         mBrowser = browser;
         mSpec = spec;
+        mRunId = null;
     }
 
     public BrowserTool(Context context) {
+        this(context, (String) null, (String) null);
+    }
+
+    /**
+     * @param runId the conversation the tool works for
+     * @param label what to call its browser if it gets one of its own
+     */
+    public BrowserTool(Context context, String runId, String label) {
+        mRunId = runId;
+        mLabel = label == null || label.trim().isEmpty() ? "Conversation"
+                : label.length() > 30 ? label.substring(0, 30) + "…" : label;
         mContext = context.getApplicationContext();
         mBrowser = AgentBrowser.main(context);
         mSpec = new ToolSpec(NAME,
@@ -87,6 +135,13 @@ public final class BrowserTool implements Tool {
             // Each sub-agent drives its own browser, so they never fight over one page.
             String title = sTitles.get(agent);
             AgentBrowser own = AgentBrowser.forAgent(mContext, agent, title == null ? agent : title);
+            return new BrowserTool(mContext, own, mSpec).executeHere(args, context);
+        }
+        if (mRunId != null && !ownsMain(mRunId)) {
+            // Another conversation's agent is using the main browser: this one gets its own.
+            String id = ownBrowserId(mRunId);
+            sTitles.put(id, mLabel);
+            AgentBrowser own = AgentBrowser.forAgent(mContext, id, mLabel.replace('\n', ' '));
             return new BrowserTool(mContext, own, mSpec).executeHere(args, context);
         }
         return executeHere(args, context);

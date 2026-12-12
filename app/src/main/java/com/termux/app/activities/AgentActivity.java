@@ -65,6 +65,7 @@ import com.termux.app.AgentPrefs;
 import com.termux.app.AgentTts;
 import com.termux.app.AgentStt;
 import com.termux.app.AgentProviders;
+import com.termux.app.AgentRunLog;
 import com.termux.app.AgentService;
 import com.termux.shared.activity.media.AppCompatActivityUtils;
 import com.termux.shared.theme.NightMode;
@@ -249,7 +250,50 @@ public final class AgentActivity extends AppCompatActivity {
     private final List<AgentConversations.Conversation> mConversations = new ArrayList<>();
     private AgentConversations.Conversation mConversation;
     private AgentConversations.Item mCurrentAssistantItem;
+    /** Whether the conversation on screen has a run going on; others may run unseen. */
     private volatile boolean mRunning;
+    /** A run is being replayed to catch up with it: nothing of it is read aloud. */
+    private boolean mReplaying;
+    /** Another conversation is about to be shown. */
+    private boolean mSwitching;
+
+    /** Runs of conversations that are not on screen. */
+    private final AgentService.RunsListener mRunsListener = new AgentService.RunsListener() {
+        @Override
+        public void onRunsChanged() {
+            mMainHandler.post(() -> refreshDrawer());
+        }
+
+        @Override
+        public void onBackgroundFinished(String conversationId, boolean error) {
+            mMainHandler.post(() -> noticeOther(conversationId,
+                    error ? R.string.agent_other_failed : R.string.agent_other_finished));
+        }
+
+        @Override
+        public void onBackgroundPermission(String conversationId, String toolName) {
+            mMainHandler.post(() -> noticeOther(conversationId, R.string.agent_other_permission));
+        }
+    };
+
+    private void refreshDrawer() {
+        if (mDrawerAdapter != null) {
+            mDrawerAdapter.notifyDataSetChanged();
+        }
+    }
+
+    /** Says what happened in a conversation that is not on screen. */
+    private void noticeOther(String conversationId, int message) {
+        refreshDrawer();
+        for (AgentConversations.Conversation conversation : mConversations) {
+            if (conversation.id.equals(conversationId)) {
+                if (conversation != mConversation) {
+                    Toast.makeText(this, getString(message, conversationTitle(conversation)), Toast.LENGTH_LONG).show();
+                }
+                return;
+            }
+        }
+    }
 
     private final AgentService.Callback mServiceCallback = new AgentService.Callback() {
         @Override
@@ -263,6 +307,13 @@ public final class AgentActivity extends AppCompatActivity {
                     hidePermissionPanel();
                     resetCurrentAssistant();
                     saveConversation();
+                    // The run is in the saved conversation now: no need to replay it again.
+                    AgentRunLog.delete(AgentActivity.this, mConversation.id);
+                    AgentService service = AgentService.getInstance();
+                    if (service != null) {
+                        service.consumeRun(mConversation.id);
+                    }
+                    refreshDrawer();
                 }
             });
         }
@@ -516,10 +567,13 @@ public final class AgentActivity extends AppCompatActivity {
         mSubtitleView.setOnClickListener(v -> showModelPicker());
         findViewById(R.id.agent_title_block).setOnClickListener(v -> showModelPicker());
         mSendButton.setOnClickListener(v -> {
-            if (mRunning) {
+            String text = mPromptInput.getText().toString().trim();
+            if (!mRunning) {
+                send(text);
+            } else if (text.isEmpty()) {
                 stop();
             } else {
-                send(mPromptInput.getText().toString().trim());
+                steer(text); // A message for the agent while it works.
             }
         });
         mPromptInput.addTextChangedListener(new TextWatcher() {
@@ -542,6 +596,8 @@ public final class AgentActivity extends AppCompatActivity {
         setupDrawer();
         setRunningUi(false);
         loadConversations();
+        AgentService.setRunsListener(mRunsListener);
+        prepareRunReplay();
         renderConversation(mConversation);
         updateModeButton();
         updateHeader();
@@ -734,9 +790,10 @@ public final class AgentActivity extends AppCompatActivity {
     protected void onDestroy() {
         mBackground.shutdownNow();
         mAttachExecutor.shutdownNow();
+        AgentService.clearRunsListener(mRunsListener);
         AgentService service = AgentService.getInstance();
-        if (service != null && service.getCallback() == mServiceCallback) {
-            service.setCallback(null);
+        if (service != null) {
+            service.detach(mServiceCallback); // Runs go on; a later screen catches up with them.
         }
         super.onDestroy();
     }
@@ -747,17 +804,62 @@ public final class AgentActivity extends AppCompatActivity {
         return true;
     }
 
-    private void attachToService() {
+    /**
+     * The conversation on screen may have a run this screen has not followed to its end: one going
+     * on, or one that finished while another conversation (or nothing) was shown. Such a run is
+     * replayed from its start, so the conversation is first cut back to what it was then. Call
+     * before rendering the conversation; {@link #attachToService} then replays the run.
+     */
+    private void prepareRunReplay() {
         AgentService service = AgentService.getInstance();
-        if (service == null) {
-            return;
+        if (service != null) {
+            service.detach(mServiceCallback);
         }
-        service.setCallback(mServiceCallback);
-        service.setActiveConversation(mConversation.id);
-        service.setPermissionMode(mConversation.id, mConversation.permissionMode);
-        mRunning = service.isRunning();
-        setRunningUi(mRunning);
-        if (mRunning) {
+        int base = service == null ? -1 : service.runBaseItems(mConversation.id);
+        if (base < 0) {
+            AgentRunLog saved = AgentRunLog.load(this, mConversation.id);
+            base = saved == null ? -1 : saved.baseItems();
+        }
+        if (base >= 0 && mConversation.items.size() > base) {
+            mConversation.items.subList(base, mConversation.items.size()).clear();
+        }
+    }
+
+    /** Follows the run of the conversation on screen, first catching up with what it did unseen. */
+    private void attachToService() {
+        final String id = mConversation.id;
+        AgentService service = AgentService.getInstance();
+        mRunning = false;
+        setRunningUi(false);
+        mReplaying = true;
+        if (service != null && service.runBaseItems(id) >= 0) {
+            service.setPermissionMode(id, mConversation.permissionMode);
+            service.attach(id, mServiceCallback);
+        } else {
+            if (service != null) {
+                service.setPermissionMode(id, mConversation.permissionMode);
+                service.attach(id, mServiceCallback);
+            }
+            // A run that ended after the app was closed: shown now, and saved when it has been.
+            AgentRunLog saved = AgentRunLog.load(this, id);
+            if (saved != null) {
+                saved.replay(mServiceCallback);
+            }
+        }
+        // What was replayed is applied by now (it was posted before this).
+        mMainHandler.post(() -> mReplaying = false);
+    }
+
+    /**
+     * Sends the running agent a message. It reads it before its next step, and the chat shows it
+     * at that point.
+     */
+    private void steer(String text) {
+        AgentService service = AgentService.getInstance();
+        if (service != null && service.steer(mConversation.id, text)) {
+            mPromptInput.setText("");
+            setStatus(getString(R.string.agent_status_steered));
+        } else {
             setStatus(getString(R.string.agent_status_running));
         }
     }
@@ -842,7 +944,8 @@ public final class AgentActivity extends AppCompatActivity {
         if (autoReadEnabled()) {
             mTts.prepare(); // Load the voice while the model thinks, so reading starts at once.
         }
-        AgentService.start(this, prompt, images, config, mConversation.id, mConversation.permissionMode, mServiceCallback);
+        AgentService.start(this, prompt, images, config, mConversation.id, mConversation.permissionMode,
+                mConversation.items.size(), mServiceCallback);
     }
 
     private void toggleMode() {
@@ -879,7 +982,7 @@ public final class AgentActivity extends AppCompatActivity {
         mSpeechFeeder = null;
         AgentService service = AgentService.getInstance();
         if (service != null) {
-            service.stop(); // Drops prompts still queued (sub-agents running together)...
+            service.stop(mConversation.id); // Drops prompts still queued (sub-agents running together)...
         }
         if (mPendingPermission != null) {
             answerPermission(false, false); // ...and refuses the one on screen, so nothing waits on it.
@@ -1004,7 +1107,14 @@ public final class AgentActivity extends AppCompatActivity {
                 title.setText(conversationTitle(conversation));
                 setWeight(title, selected ? 530 : 440);
                 title.setAlpha(selected ? 1f : 0.86f);
-                ((TextView) row.findViewById(R.id.agent_drawer_row_time)).setText(relativeTime(conversation.updatedAt));
+                AgentService service = AgentService.getInstance();
+                boolean waiting = service != null && service.isWaitingForPermission(conversation.id);
+                boolean running = service != null && service.isRunning(conversation.id);
+                TextView time = row.findViewById(R.id.agent_drawer_row_time);
+                time.setText(waiting ? getString(R.string.agent_drawer_waiting)
+                        : running ? getString(R.string.agent_drawer_running) : relativeTime(conversation.updatedAt));
+                time.setTextColor(ContextCompat.getColor(AgentActivity.this,
+                        waiting ? R.color.agent_warning : R.color.agent_text_tertiary));
                 row.findViewById(R.id.agent_drawer_row_mode).setVisibility(
                         AgentConversations.Conversation.MODE_FREE.equals(conversation.permissionMode)
                                 ? View.VISIBLE : View.GONE);
@@ -1034,10 +1144,6 @@ public final class AgentActivity extends AppCompatActivity {
             return true;
         });
         mDrawerList.setOnItemClickListener((parent, view, position, id) -> {
-            if (mRunning) {
-                setStatus(getString(R.string.agent_status_running));
-                return;
-            }
             switchConversation(mDrawerRows.get(position).conversation.id);
             closeDrawer();
         });
@@ -1055,10 +1161,6 @@ public final class AgentActivity extends AppCompatActivity {
             return true;
         });
         findViewById(R.id.agent_drawer_new).setOnClickListener(v -> {
-            if (mRunning) {
-                setStatus(getString(R.string.agent_status_running));
-                return;
-            }
             newConversation();
             closeDrawer();
         });
@@ -1099,11 +1201,7 @@ public final class AgentActivity extends AppCompatActivity {
                     showContextDialog();
                     return true;
                 case 2:
-                    if (mRunning) {
-                        setStatus(getString(R.string.agent_status_running));
-                    } else {
-                        newConversation();
-                    }
+                    newConversation();
                     return true;
                 case 3:
                     send(AgentService.COMPACT_COMMAND);
@@ -1258,9 +1356,41 @@ public final class AgentActivity extends AppCompatActivity {
         mSubtitleView.setVisibility(View.VISIBLE);
     }
 
+    /** Starts a new conversation; one that is running goes on in the background. */
     private void newConversation() {
-        if (mRunning) return;
+        if (mSwitching) return;
+        mSwitching = true;
+        leaveConversation();
+        // What the run on screen already sent is applied first, then the screen changes.
+        mMainHandler.post(() -> {
+            mSwitching = false;
+            newConversationNow();
+        });
+    }
+
+    /** Stops following the conversation on screen, before another one replaces it. */
+    private void leaveConversation() {
+        AgentService service = AgentService.getInstance();
+        if (service != null) {
+            service.detach(mServiceCallback);
+        }
+    }
+
+    /** The conversation on screen is going away: put down what belongs to it. */
+    private void closeConversationUi() {
         saveConversation();
+        mTts.stop();
+        mSpeechFeeder = null;
+        mRetrying = false;
+        stopRetryCountdown();
+        hidePermissionPanel(); // Not answered: it is asked again when the conversation is back.
+        resetCurrentAssistant();
+        mRunning = false;
+        setRunningUi(false);
+    }
+
+    private void newConversationNow() {
+        closeConversationUi();
         mConversation = AgentConversations.create();
         mConversation.workDir = AgentPrefs.newConversationWorkDir(this);
         if (getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean(AgentPrefs.DEFAULT_FREE_MODE, false)) {
@@ -1270,13 +1400,10 @@ public final class AgentActivity extends AppCompatActivity {
         resetCurrentAssistant();
         clearUi();
         updateModeButton();
-        AgentService service = AgentService.getInstance();
-        if (service != null) {
-            service.setActiveConversation(mConversation.id);
-            service.setPermissionMode(mConversation.id, mConversation.permissionMode);
-        }
+        attachToService();
         saveConversation();
         updateHeader();
+        refreshDrawer();
         setStatus(getString(R.string.agent_status_idle));
         // Each conversation works in its own folder: ask which one (Cancel keeps the last used).
         showWorkDirPicker();
@@ -1553,56 +1680,70 @@ public final class AgentActivity extends AppCompatActivity {
         }
     }
 
+    /** Shows another conversation; the one on screen, if it is running, goes on in the background. */
     private void switchConversation(String id) {
-        if (mRunning || id.equals(mConversation.id)) return;
-        saveConversation();
-        AgentConversations.Conversation target = null;
+        if (mSwitching || id.equals(mConversation.id)) return;
+        AgentConversations.Conversation found = null;
         for (AgentConversations.Conversation conversation : mConversations) {
             if (conversation.id.equals(id)) {
-                target = conversation;
+                found = conversation;
                 break;
             }
         }
-        if (target == null) {
+        if (found == null) {
             return;
         }
+        final AgentConversations.Conversation target = found;
+        mSwitching = true;
+        leaveConversation();
+        // What the run on screen already sent is applied first, then the screen changes.
+        mMainHandler.post(() -> {
+            mSwitching = false;
+            closeConversationUi();
+            showConversation(target);
+        });
+    }
+
+    private void showConversation(AgentConversations.Conversation target) {
         mConversation = target;
-        resetCurrentAssistant();
+        prepareRunReplay();
         clearUi();
         renderConversation(mConversation);
         updateModeButton();
         updateHeader();
-        AgentService service = AgentService.getInstance();
-        if (service != null) {
-            service.setActiveConversation(mConversation.id);
-            service.setPermissionMode(mConversation.id, mConversation.permissionMode);
-        }
+        attachToService();
         refreshContextFromService();
+        refreshDrawer();
     }
 
     private void deleteConversation(String id) {
-        if (mRunning) return;
-        mConversations.removeIf(conversation -> conversation.id.equals(id));
         AgentService service = AgentService.getInstance();
+        if (service != null && service.isRunning(id)) {
+            // Stop it first: deleting it would leave its agent working for nobody.
+            Toast.makeText(this, R.string.agent_delete_running, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        boolean shown = id.equals(mConversation.id);
+        if (shown) {
+            leaveConversation();
+            closeConversationUi();
+        }
+        mConversations.removeIf(conversation -> conversation.id.equals(id));
+        AgentRunLog.delete(this, id);
         if (service != null) {
+            service.consumeRun(id);
             service.removeConversation(id);
         }
-        if (id.equals(mConversation.id)) {
+        if (shown) {
+            AgentConversations.Conversation next;
             if (mConversations.isEmpty()) {
-                mConversation = AgentConversations.create();
-                mConversation.workDir = AgentPrefs.newConversationWorkDir(this);
-                mConversations.add(mConversation);
+                next = AgentConversations.create();
+                next.workDir = AgentPrefs.newConversationWorkDir(this);
+                mConversations.add(next);
             } else {
-                mConversation = mConversations.get(0);
+                next = mConversations.get(0);
             }
-            resetCurrentAssistant();
-            clearUi();
-            renderConversation(mConversation);
-            updateModeButton();
-            if (service != null) {
-                service.setActiveConversation(mConversation.id);
-                service.setPermissionMode(mConversation.id, mConversation.permissionMode);
-            }
+            showConversation(next);
         }
         saveConversation();
     }
@@ -2134,7 +2275,7 @@ public final class AgentActivity extends AppCompatActivity {
             }
             mCurrentAssistantText.append(delta);
             renderMessage(mCurrentAssistant, mCurrentAssistantText.toString(), true);
-            if (mSpeechFeeder == null && mCurrentAssistantView != null && autoReadEnabled()) {
+            if (mSpeechFeeder == null && mCurrentAssistantView != null && autoReadEnabled() && !mReplaying) {
                 mSpeechFeeder = new AgentTts.SentenceFeeder(mTts, mCurrentAssistantView);
             }
             if (mSpeechFeeder != null) {
@@ -4026,7 +4167,8 @@ public final class AgentActivity extends AppCompatActivity {
         }
         boolean ready = (mPromptInput != null && mPromptInput.getText().toString().trim().length() > 0)
                 || !mPendingAttachments.isEmpty();
-        int state = mRunning ? 2 : ready ? 1 : 0;
+        boolean typed = mPromptInput != null && mPromptInput.getText().toString().trim().length() > 0;
+        int state = mRunning ? (typed ? 3 : 2) : ready ? 1 : 0;
         if (state == mSendState) {
             return;
         }
@@ -4044,6 +4186,16 @@ public final class AgentActivity extends AppCompatActivity {
     }
 
     private void applySendButtonState() {
+        boolean steering = mRunning && mPromptInput != null && mPromptInput.getText().toString().trim().length() > 0;
+        if (steering) {
+            // Text typed while the agent works is sent to it; with the box empty the button stops it.
+            mSendButton.setEnabled(true);
+            mSendButton.setImageResource(R.drawable.ic_oc_send);
+            mSendButton.setContentDescription(getString(R.string.agent_steer));
+            mSendButton.setBackgroundResource(R.drawable.agent_bg_send_button);
+            mSendButton.setImageTintList(ContextCompat.getColorStateList(this, R.color.agent_send_fg));
+            return;
+        }
         if (mRunning) {
             mSendButton.setEnabled(true);
             mSendButton.setBackgroundResource(R.drawable.agent_bg_stop_button);
