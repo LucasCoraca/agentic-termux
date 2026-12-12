@@ -16,8 +16,9 @@ public final class ToolContext {
     private Consumer<String> imageSink;
     private java.util.function.Function<java.io.File, String> imageLoader;
     private PdfPages pdfPages;
-    private java.util.function.Function<String, com.termux.agent.core.AgentEngine> subAgents;
+    private com.termux.agent.core.SubAgents subAgents;
     private String agentId;
+    private String callId;
     private static final long MAX_RAW_IMAGE = 8L * 1024 * 1024;
 
     public ToolContext(String workingDir, CommandRunner commandRunner) {
@@ -75,15 +76,26 @@ public final class ToolContext {
         return this;
     }
 
-    /** Lets the agent tool start sub-agents: a fresh engine per call, given the task's title. */
-    public ToolContext withSubAgents(java.util.function.Function<String, com.termux.agent.core.AgentEngine> factory) {
-        this.subAgents = factory;
+    /** Lets the agent tools start and manage the running agent's sub-agents. */
+    public ToolContext withSubAgents(com.termux.agent.core.SubAgents subAgents) {
+        this.subAgents = subAgents;
         return this;
     }
 
     /** Null when sub-agents can't be started (inside a sub-agent, or in tests). */
-    public java.util.function.Function<String, com.termux.agent.core.AgentEngine> subAgents() {
+    public com.termux.agent.core.SubAgents subAgents() {
         return subAgents;
+    }
+
+    /** The id of the tool call being executed. */
+    public ToolContext withCallId(String id) {
+        this.callId = id;
+        return this;
+    }
+
+    /** Null in tests that run a tool directly. */
+    public String callId() {
+        return callId;
     }
 
     /** Which agent runs the tool: null for the main agent, an id for a sub-agent. */

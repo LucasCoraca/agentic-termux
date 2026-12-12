@@ -80,6 +80,12 @@ public final class LoopDetector {
         return warning(cycle);
     }
 
+    /** Forgets the history: new instructions arrived, so earlier repeats no longer count. */
+    public void reset() {
+        history.clear();
+        blocked = 0;
+    }
+
     /** Text returned to the model instead of running a blocked call. */
     public String blockedMessage() {
         return "Not executed: [Loop detected] this call is the next step of a loop you were already warned about; "

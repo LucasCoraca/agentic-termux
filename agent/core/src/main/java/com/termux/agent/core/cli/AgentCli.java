@@ -54,6 +54,8 @@ public final class AgentCli {
         registry.add(new ReadTool());
         registry.add(new WriteTool());
         registry.add(new ListTool());
+        registry.add(new com.termux.agent.core.tool.AgentTool());
+        registry.add(new com.termux.agent.core.tool.SubAgentsTool());
 
         OkHttpClient httpClient = new OkHttpClient();
         AgentEngine engine = new AgentEngine(
@@ -122,6 +124,13 @@ public final class AgentCli {
             public void onToolResult(String toolCallId, String toolName, String result) {
                 out.println();
                 out.println("[result] " + toolName + " -> " + truncate(result, 800));
+                out.flush();
+            }
+
+            @Override
+            public void onLoopDetected(String stage, String toolName) {
+                out.println();
+                out.println("[loop " + stage + "] " + toolName);
                 out.flush();
             }
 

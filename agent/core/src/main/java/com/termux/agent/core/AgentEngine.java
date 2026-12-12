@@ -91,6 +91,13 @@ public final class AgentEngine {
         void onSubAgentStart(String id, String title);
 
         void onSubAgentEnd(String id);
+
+        /**
+         * A sub-agent started or ended: {@code state} is one of the {@link SubAgents} states, and
+         * {@code callId} the agent tool call that started it.
+         */
+        default void onSubAgentState(String id, String title, String callId, String state) {
+        }
     }
 
     private static final java.util.concurrent.atomic.AtomicInteger SUB_AGENT_IDS = new java.util.concurrent.atomic.AtomicInteger();
@@ -102,9 +109,70 @@ public final class AgentEngine {
         this.subAgentHooks = hooks;
     }
 
+    SubAgentHooks subAgentHooks() {
+        return subAgentHooks;
+    }
+
+    /** This agent's sub-agents; the app watches, messages and stops them through it. */
+    public synchronized SubAgents subAgents() {
+        if (subAgents == null) {
+            subAgents = new SubAgents(this);
+        }
+        return subAgents;
+    }
+
+    private volatile SubAgents subAgents;
+    /** Messages sent to this agent while it works, as {from, text}. */
+    private final java.util.Queue<String[]> inbox = new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+    /**
+     * Gives the agent a message while it works. It reads it before its next step, or, if it was
+     * about to finish, goes on working with it. {@code from} says who sent it ("user", "main agent").
+     */
+    public void steer(String from, String text) {
+        if (text != null && !text.trim().isEmpty()) {
+            inbox.add(new String[] {from == null || from.isEmpty() ? "user" : from, text.trim()});
+        }
+    }
+
+    static String steerText(String from, String text) {
+        return "[Message from the " + from + "]\n" + text;
+    }
+
+    /**
+     * Adds what arrived while the agent worked to the conversation: messages sent to it, and its
+     * background sub-agents' reports and loop warnings. Returns whether there was anything.
+     */
+    private boolean takeMessages(LoopDetector loops, AgentListener listener) {
+        boolean any = false;
+        String[] m;
+        while ((m = inbox.poll()) != null) {
+            session.addUserText(steerText(m[0], m[1]));
+            listener.onSteerMessage(m[0], m[1]);
+            // New instructions: what it repeated before no longer says it is stuck.
+            loops.reset();
+            any = true;
+        }
+        SubAgents subs = subAgents;
+        if (subs != null) {
+            for (String notice : subs.takeNotices()) {
+                session.addUserText(notice);
+                any = true;
+            }
+        }
+        return any;
+    }
+
     /** Null for a main agent, "sub-N" for a sub-agent. */
     public String agentId() {
         return agentId;
+    }
+
+    /** A finished sub-agent goes back to work: the app gives it its resources again. */
+    void subAgentStarted(String title) {
+        if (agentId != null && subAgentHooks != null) {
+            subAgentHooks.onSubAgentStart(agentId, title);
+        }
     }
 
     /** Ends a sub-agent made by {@link #newSubAgent(String)}: the app frees what it gave it. */
@@ -117,7 +185,9 @@ public final class AgentEngine {
     public AgentEngine newSubAgent(String title) {
         ToolRegistry tools = new ToolRegistry();
         for (Tool tool : toolRegistry.tools()) {
-            if (!com.termux.agent.core.tool.AgentTool.NAME.equals(tool.spec().name())) {
+            String name = tool.spec().name();
+            if (!com.termux.agent.core.tool.AgentTool.NAME.equals(name)
+                    && !com.termux.agent.core.tool.SubAgentsTool.NAME.equals(name)) {
                 tools.add(tool);
             }
         }
@@ -141,6 +211,10 @@ public final class AgentEngine {
 
     public void cancel() {
         cancelled.set(true);
+        SubAgents subs = subAgents;
+        if (subs != null) {
+            subs.stopAll();
+        }
     }
 
     public boolean isCancelled() {
@@ -153,6 +227,18 @@ public final class AgentEngine {
 
     /** Runs with images attached to the user message (data: or https: URLs). */
     public String run(String userPrompt, java.util.List<String> images, AgentListener listener) {
+        try {
+            return runLoop(userPrompt, images, listener);
+        } finally {
+            // Nothing is left to read their reports: sub-agents still working end with the run.
+            SubAgents subs = subAgents;
+            if (subs != null) {
+                subs.stopAll();
+            }
+        }
+    }
+
+    private String runLoop(String userPrompt, java.util.List<String> images, AgentListener listener) {
         AgentListener safeListener = listener == null ? new AgentListener() {
         } : listener;
         cancelled.set(false);
@@ -161,6 +247,7 @@ public final class AgentEngine {
         safeListener.onUserMessage(userPrompt);
         LoopDetector loops = new LoopDetector(config.maxRepeatedToolCalls());
         String finalContent = "";
+        boolean emptyRetried = false;
         int maxSteps = config.maxSteps();
         for (int step = 1; maxSteps <= 0 || step <= maxSteps; step++) {
             if (cancelled.get()) {
@@ -170,6 +257,7 @@ public final class AgentEngine {
             if (cancelled.get()) {
                 return stopCancelled(safeListener);
             }
+            takeMessages(loops, safeListener);
             LlmResponse response;
             int sentCount;
             try {
@@ -218,6 +306,12 @@ public final class AgentEngine {
                 safeListener.onGenerationStats(response.tokensPerSecond(), response.outputTokens());
             }
             if (response.content().isEmpty() && !response.hasToolCalls()) {
+                if (step > 1 && !emptyRetried) {
+                    // In the middle of the work (after tool results or a message) a model now and
+                    // then answers with nothing; asking again usually gets the real answer.
+                    emptyRetried = true;
+                    continue;
+                }
                 // Storing an assistant message with neither content nor tool calls makes the
                 // next request invalid ("Assistant message must contain either 'content' or
                 // 'tool_calls'"). Record a placeholder so the session stays valid.
@@ -230,6 +324,27 @@ public final class AgentEngine {
             reportUsage(safeListener, response.inputTokens() > 0);
             finalContent = response.content();
             if (!response.hasToolCalls()) {
+                // Before finishing: read a message that just arrived, and wait for sub-agents
+                // still working in the background, whose reports the model has yet to see.
+                boolean more = false;
+                while (!cancelled.get()) {
+                    SubAgents subs = subAgents;
+                    boolean working = subs != null && subs.hasRunningBackground();
+                    if (!inbox.isEmpty() || (subs != null && subs.hasNotices())) {
+                        more = true;
+                        break;
+                    }
+                    if (!working) {
+                        break;
+                    }
+                    subs.awaitNotice(200);
+                }
+                if (cancelled.get()) {
+                    return stopCancelled(safeListener);
+                }
+                if (more) {
+                    continue;
+                }
                 safeListener.onComplete(finalContent);
                 return finalContent;
             }
@@ -259,15 +374,18 @@ public final class AgentEngine {
                 String key = LoopDetector.key(call.name(), call.arguments());
                 LoopDetector.Verdict verdict = loops.check(key);
                 if (verdict == LoopDetector.Verdict.STOP) {
+                    safeListener.onLoopDetected("stopped", call.name());
                     return stopLooping(calls, i, safeListener);
                 }
                 String result;
                 if (verdict == LoopDetector.Verdict.BLOCK) {
+                    safeListener.onLoopDetected("blocked", call.name());
                     result = loops.blockedMessage();
                 } else {
                     result = executeTool(call, safeListener);
                     String warning = loops.record(key, call.name(), result);
                     if (warning != null) {
+                        safeListener.onLoopDetected("warning", call.name());
                         result += warning;
                     }
                 }
@@ -325,7 +443,7 @@ public final class AgentEngine {
                 t.join();
             } catch (InterruptedException e) {
                 // Stop everything; the sub-agents see the cancel and end quickly.
-                cancelled.set(true);
+                cancel();
                 Thread.currentThread().interrupt();
                 try {
                     t.join(5000);
@@ -574,7 +692,8 @@ public final class AgentEngine {
                     })
                     .withImageLoader(imageLoader)
                     .withPdfPages(pdfPages)
-                    .withSubAgents(this::newSubAgent)
+                    .withSubAgents(agentId == null ? subAgents() : null)
+                    .withCallId(call.id())
                     .withAgentId(agentId);
             return tool.execute(args, context);
         } catch (Exception e) {

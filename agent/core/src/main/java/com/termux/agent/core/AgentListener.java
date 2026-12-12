@@ -60,6 +60,20 @@ public interface AgentListener {
     default void onContextUsage(long usedTokens, long contextWindow, boolean exact) {
     }
 
+    /**
+     * A message reached the agent while it worked (see {@link AgentEngine#steer}); {@code from} is
+     * who sent it ("user" or "main agent").
+     */
+    default void onSteerMessage(String from, String text) {
+    }
+
+    /**
+     * The agent is repeating tool calls without progress. {@code stage} is "warning" (it was told),
+     * "blocked" (the next repeat was not run) or "stopped" (the run was ended).
+     */
+    default void onLoopDetected(String stage, String toolName) {
+    }
+
     default void onCompactionStart(long tokensBefore, boolean automatic) {
     }
 

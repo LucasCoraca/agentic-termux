@@ -234,6 +234,8 @@ public final class AgentActivity extends AppCompatActivity {
     private final StringBuilder mCurrentAssistantText = new StringBuilder();
     private final StringBuilder mCurrentThinkingText = new StringBuilder();
     private final Map<String, View> mToolCards = new ConcurrentHashMap<>();
+    /** Sub-agents at work, by the id of the agent call that started each: call id to agent id. */
+    private final Map<String, String> mRunningSubAgents = new ConcurrentHashMap<>();
     private final Map<String, TextView> mToolStatusViews = new ConcurrentHashMap<>();
     private final Map<String, TextView> mToolCommandViews = new ConcurrentHashMap<>();
     private final Map<String, TextView> mToolDetailViews = new ConcurrentHashMap<>();
@@ -331,6 +333,11 @@ public final class AgentActivity extends AppCompatActivity {
         @Override
         public void onToolResult(String toolCallId, String toolName, String result) {
             finishToolCard(toolCallId, toolName, result);
+        }
+
+        @Override
+        public void onSubAgentState(String toolCallId, String agentId, String title, String state) {
+            mMainHandler.post(() -> showSubAgentState(toolCallId, agentId, title, state));
         }
 
         @Override
@@ -3029,6 +3036,7 @@ public final class AgentActivity extends AppCompatActivity {
             mChatContainer.addView(mEmptyHint); // The empty-conversation hint stays first.
         }
         mToolCards.clear();
+        mRunningSubAgents.clear();
         mToolStatusViews.clear();
         mToolCommandViews.clear();
         mToolDetailViews.clear();
@@ -3179,6 +3187,14 @@ public final class AgentActivity extends AppCompatActivity {
             }
             if (outputScroll != null) {
                 outputScroll.setVisibility(View.VISIBLE);
+            }
+        } else if (com.termux.agent.core.tool.SubAgentsTool.NAME.equals(name)) {
+            // "send sub-3: look in src/ instead", "status sub-3", "wait"…
+            String summary = (extractArg(args, "action") + " " + extractArg(args, "id")).trim();
+            String message = extractArg(args, "message");
+            if (commandView != null && !TextUtils.isEmpty(summary)) {
+                commandView.setText(TextUtils.isEmpty(message) ? summary : summary + ": " + message);
+                commandView.setVisibility(View.VISIBLE);
             }
         } else if ("browser".equals(name)) {
             String summary = browserSummary(args);
@@ -3332,6 +3348,82 @@ public final class AgentActivity extends AppCompatActivity {
             item.status = error ? "error" : "done";
             addDocumentThumb(mToolCards.get(id), item);
         }
+        if (mRunningSubAgents.containsKey(id) && statusView != null) {
+            // Started in the background: the call returned, the sub-agent is still at work.
+            statusView.setText("running");
+            applyToolStatusColor(statusView, "running");
+        }
+    }
+
+    /**
+     * A sub-agent started or ended: while it works its card stays "running" and offers to send it
+     * a message or to stop it alone.
+     */
+    private void showSubAgentState(final String callId, final String agentId, final String title, String state) {
+        boolean running = com.termux.agent.core.SubAgents.RUNNING.equals(state);
+        if (running) {
+            mRunningSubAgents.put(callId, agentId);
+        } else {
+            mRunningSubAgents.remove(callId);
+        }
+        View card = mToolCards.get(callId);
+        if (card == null) {
+            return;
+        }
+        View actions = card.findViewById(R.id.agent_tool_actions);
+        if (actions != null) {
+            actions.setVisibility(running ? View.VISIBLE : View.GONE);
+            card.findViewById(R.id.agent_tool_message).setOnClickListener(v -> promptSubAgentMessage(agentId, title));
+            card.findViewById(R.id.agent_tool_stop).setOnClickListener(v -> {
+                AgentService service = AgentService.getInstance();
+                if (service == null || !service.stopSubAgent(agentId)) {
+                    Toast.makeText(this, R.string.agent_subagent_gone, Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+        TextView statusView = mToolStatusViews.get(callId);
+        if (statusView != null) {
+            String status = running ? "running"
+                    : com.termux.agent.core.SubAgents.FAILED.equals(state) ? "error" : "done";
+            statusView.setText(status);
+            applyToolStatusColor(statusView, status);
+            AgentConversations.Item item = mToolItems.get(callId);
+            if (item != null && !running) {
+                item.status = status;
+            }
+        }
+    }
+
+    private void promptSubAgentMessage(final String agentId, String title) {
+        final EditText input = new EditText(this);
+        input.setHint(R.string.agent_subagent_message_hint);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        input.setMaxLines(6);
+        LinearLayout box = new LinearLayout(this);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        box.addView(input, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(getString(R.string.agent_subagent_message_title, title))
+                .setView(box)
+                .setPositiveButton(R.string.agent_subagent_send, (d, w) -> {
+                    String text = input.getText().toString().trim();
+                    if (text.isEmpty()) {
+                        return;
+                    }
+                    AgentService service = AgentService.getInstance();
+                    if (service == null || !service.steerSubAgent(agentId, text)) {
+                        Toast.makeText(this, R.string.agent_subagent_gone, Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton(R.string.agent_settings_cancel, null)
+                .create();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        }
+        dialog.show();
+        input.requestFocus();
     }
 
     /** Running rows pulse, finished rows are quiet, failed rows turn the icon and a "failed" label red. */
@@ -3403,6 +3495,7 @@ public final class AgentActivity extends AppCompatActivity {
             case "skill":
                 return R.drawable.ic_oc_tool_todo;
             case "agent":
+            case "subagents":
                 return R.drawable.ic_oc_tool_agent;
             default:
                 return name != null && name.startsWith("mcp__") ? R.drawable.ic_oc_tool_api : R.drawable.ic_oc_tool_generic;
@@ -3422,6 +3515,8 @@ public final class AgentActivity extends AppCompatActivity {
                 return "Skill";
             case "agent":
                 return "Sub-agent";
+            case "subagents":
+                return "Sub-agents";
             default:
                 if (name.startsWith("mcp__")) {
                     // mcp__server__tool -> "server · tool"

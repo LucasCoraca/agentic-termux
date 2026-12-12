@@ -99,6 +99,13 @@ public final class AgentService extends Service {
         default void onToolResult(String toolCallId, String toolName, String result) {
         }
 
+        /**
+         * A sub-agent started or ended. {@code toolCallId} is the agent call that started it and
+         * {@code state} one of the {@link com.termux.agent.core.SubAgents} states.
+         */
+        default void onSubAgentState(String toolCallId, String agentId, String title, String state) {
+        }
+
         /** A tool showed the model an image, saved as a JPEG at {@code path} (see {@link AgentConversations#seenImagesDir}). */
         default void onToolImage(String toolCallId, String toolName, String path) {
         }
@@ -382,6 +389,18 @@ public final class AgentService extends Service {
 
     public boolean isRunning() {
         return mRunning;
+    }
+
+    /** Gives a running sub-agent a message from the user; false if it is no longer running. */
+    public boolean steerSubAgent(String agentId, String text) {
+        AgentEngine engine = mEngine;
+        return engine != null && engine.subAgents().steerFromUser(agentId, text);
+    }
+
+    /** Stops one sub-agent and leaves the rest of the run going; false if it is no longer running. */
+    public boolean stopSubAgent(String agentId) {
+        AgentEngine engine = mEngine;
+        return engine != null && engine.subAgents().stopFromUser(agentId);
     }
 
     public void stop() {
@@ -779,6 +798,7 @@ public final class AgentService extends Service {
         registry.add(new ListTool());
         registry.add(new TermuxApiTool());
         registry.add(new com.termux.agent.core.tool.AgentTool());
+        registry.add(new com.termux.agent.core.tool.SubAgentsTool());
         if (AgentPrefs.get(this).getBoolean(AgentPrefs.BROWSER, true)) {
             registry.add(new com.termux.app.browser.BrowserTool(this));
         }
@@ -828,6 +848,14 @@ public final class AgentService extends Service {
             @Override
             public void onSubAgentEnd(String id) {
                 com.termux.app.browser.BrowserTool.subAgentFinished(id);
+            }
+
+            @Override
+            public void onSubAgentState(String id, String title, String callId, String state) {
+                Callback callback = mCallback;
+                if (callback != null && callId != null) {
+                    callback.onSubAgentState(callId, id, title, state);
+                }
             }
         });
         // Image files the agent reads are downsized like attachments (photos can be 10 MB+).
@@ -887,6 +915,7 @@ public final class AgentService extends Service {
                 || mAlwaysAllowedTools.contains(call.name())
                 || AgentExtensions.get(this).plugins().autoApproved(call.name())
                 || com.termux.agent.core.tool.AgentTool.NAME.equals(call.name())
+                || com.termux.agent.core.tool.SubAgentsTool.NAME.equals(call.name())
                 || SkillTool.NAME.equals(call.name());
     }
 
@@ -897,7 +926,8 @@ public final class AgentService extends Service {
         if (mAlwaysAllowedTools.contains(call.name()) || AgentExtensions.get(this).plugins().autoApproved(call.name())) {
             return PermissionDecision.allow();
         }
-        if (com.termux.agent.core.tool.AgentTool.NAME.equals(call.name())) {
+        if (com.termux.agent.core.tool.AgentTool.NAME.equals(call.name())
+                || com.termux.agent.core.tool.SubAgentsTool.NAME.equals(call.name())) {
             return PermissionDecision.allow(); // Starting one runs nothing; its own calls still ask.
         }
         if (SkillTool.NAME.equals(call.name())) {

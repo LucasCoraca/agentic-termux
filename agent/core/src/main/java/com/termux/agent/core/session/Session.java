@@ -34,6 +34,22 @@ public final class Session {
     }
 
     /**
+     * Adds a user message, joined to the last message when that is a plain user message: some
+     * chat templates reject two user messages in a row.
+     */
+    public synchronized void addUserText(String text) {
+        int last = messages.size() - 1;
+        if (last >= 0) {
+            Message m = messages.get(last);
+            if (m.role() == com.termux.agent.core.message.Role.USER && !m.hasImages()) {
+                messages.set(last, Message.user(m.content() + "\n\n" + text));
+                return;
+            }
+        }
+        messages.add(Message.user(text));
+    }
+
+    /**
      * Drops the images of earlier user messages that start with {@code prefix} (tool screenshots),
      * keeping their text, so only the newest screenshot costs context.
      */
