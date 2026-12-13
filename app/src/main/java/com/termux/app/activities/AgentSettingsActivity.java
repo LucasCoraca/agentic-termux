@@ -85,6 +85,8 @@ public final class AgentSettingsActivity extends AppCompatActivity {
     private TextView mMcpValue;
     private TextView mPluginsValue;
     private TextView mSecretsValue;
+    private TextView mMemoryValue;
+    private TextView mRoutinesValue;
     private TextView mSkillsValue;
     private AgentExtensions mExtensions;
     private TextView mVoiceSpeedValue;
@@ -132,6 +134,16 @@ public final class AgentSettingsActivity extends AppCompatActivity {
         mSystemPromptValue = row(behavior, getString(R.string.agent_settings_system_prompt), "", true, v -> editSystemPrompt());
         mSystemPromptValue.setMaxLines(2);
 
+        LinearLayout assistant = section(content, R.string.agent_settings_section_assistant);
+        switchRow(assistant, getString(R.string.agent_settings_memory),
+                getString(R.string.agent_settings_memory_desc), com.termux.app.AgentAssistant.PREF_MEMORY, true);
+        mMemoryValue = row(assistant, getString(R.string.agent_memory_title), "", true,
+                v -> startActivity(new android.content.Intent(this, AgentMemoryActivity.class)));
+        mMemoryValue.setMaxLines(2);
+        mRoutinesValue = row(assistant, getString(R.string.agent_routines_title), "", true,
+                v -> startActivity(new android.content.Intent(this, AgentRoutinesActivity.class)));
+        mRoutinesValue.setMaxLines(2);
+
         LinearLayout secrets = section(content, R.string.agent_secrets_title);
         mSecretsValue = row(secrets, getString(R.string.agent_settings_secrets), "", true,
                 v -> startActivity(new android.content.Intent(this, AgentSecretsActivity.class)));
@@ -175,6 +187,17 @@ public final class AgentSettingsActivity extends AppCompatActivity {
         mStt.addListener(mSttListener);
         refreshDictation();
         refreshExtensions(true);
+        com.termux.agent.core.memory.MemoryStore memory = com.termux.app.AgentAssistant.memory(this);
+        int remembered = memory.entries(com.termux.agent.core.memory.MemoryStore.USER).size()
+                + memory.entries(com.termux.agent.core.memory.MemoryStore.NOTES).size();
+        mMemoryValue.setText(remembered == 0 ? getString(R.string.agent_settings_memory_none)
+                : getResources().getQuantityString(R.plurals.agent_settings_memory_count, remembered, remembered));
+        java.util.List<String> routineNames = new java.util.ArrayList<>();
+        for (com.termux.agent.core.routine.Routine r : com.termux.app.AgentAssistant.routines(this).list()) {
+            routineNames.add(r.name);
+        }
+        mRoutinesValue.setText(routineNames.isEmpty() ? getString(R.string.agent_settings_routines_none)
+                : TextUtils.join(", ", routineNames));
         java.util.Set<String> secretNames = com.termux.app.AgentSecrets.list(this).keySet();
         mSecretsValue.setText(secretNames.isEmpty() ? getString(R.string.agent_settings_secrets_none)
                 : TextUtils.join(", ", secretNames));

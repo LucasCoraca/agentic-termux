@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
@@ -205,6 +206,10 @@ public final class AgentService extends Service {
         boolean pendingSecretLogin;
         SecretCallback pendingSecret;
         Callback pendingSecretShownTo;
+        /** Set when a routine started this run: nobody is watching, and nobody can be asked. */
+        volatile String routineId;
+        volatile String routineName = "";
+        volatile boolean routineAllTools;
 
         Run(String id, int baseItems) {
             this.id = id;
@@ -218,6 +223,14 @@ public final class AgentService extends Service {
     private static final int ALERT_NOTIFICATION_ID = 0x2A68;
     private static final String ALERT_CHANNEL_ID = "agent_alerts";
     public static final String EXTRA_CONVERSATION_ID = "com.termux.agent.CONVERSATION_ID";
+    /** Starts the service to run a routine. */
+    public static final String EXTRA_ROUTINE_ID = "com.termux.agent.ROUTINE_ID";
+    /** What a routine may use unless the user allowed it every tool: looking, not changing. */
+    private static final Set<String> ROUTINE_READ_TOOLS = new HashSet<>(java.util.Arrays.asList(
+            "read", "list", SkillTool.NAME, AgentConversationsTool.NAME, com.termux.app.browser.BrowserTool.NAME,
+            com.termux.agent.core.tool.AgentTool.NAME, com.termux.agent.core.tool.SubAgentsTool.NAME));
+    /** A routine keeps the conversations of this many of its latest runs. */
+    private static final int ROUTINE_KEPT_RUNS = 3;
 
     /** True while an agent screen is started (visible); alerts are only posted when it is not. */
     private static volatile boolean sUiVisible;
@@ -376,6 +389,13 @@ public final class AgentService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         runStartForeground();
         handlePending();
+        String routineId = intent == null ? null : intent.getStringExtra(EXTRA_ROUTINE_ID);
+        if (routineId != null) {
+            startRoutine(routineId);
+        }
+        if (!isAnyRunning()) {
+            stopForegroundCompat(); // Nothing was started after all.
+        }
         return START_NOT_STICKY;
     }
 
@@ -636,6 +656,82 @@ public final class AgentService extends Service {
 
     public void sendPrompt(String prompt, List<String> images, AgentConfig config, String conversationId,
                            String permissionMode, int baseItems, Callback callback) {
+        sendPrompt(prompt, images, config, conversationId, permissionMode, baseItems, callback, null);
+    }
+
+    /**
+     * Runs a routine: a new conversation with its prompt, and nobody to ask. Its final message is
+     * what the user is told, unless it says there is nothing to tell.
+     */
+    private void startRoutine(String routineId) {
+        com.termux.agent.core.routine.RoutineStore store = AgentAssistant.routines(this);
+        com.termux.agent.core.routine.Routine routine = store.get(routineId);
+        if (routine == null || mDestroyed) {
+            return;
+        }
+        for (Run other : mRuns.values()) {
+            if (other.running && routineId.equals(other.routineId)) {
+                return; // Its last run is still going.
+            }
+        }
+        SharedPreferences prefs = AgentPrefs.get(this);
+        String baseUrl = AgentPrefs.baseUrl(this);
+        String model = AgentPrefs.model(this);
+        AgentConversations.Conversation conversation = AgentConversations.create();
+        conversation.title = routine.name;
+        String workDir = AgentPrefs.defaultWorkDir(this);
+        conversation.workDir = workDir;
+        long now = System.currentTimeMillis();
+        try {
+            routine = store.started(routineId, conversation.id, now);
+            if (TextUtils.isEmpty(baseUrl) || TextUtils.isEmpty(model)) {
+                store.finished(routineId, com.termux.agent.core.routine.Routine.STATUS_ERROR,
+                        getString(R.string.agent_status_config_required));
+                store.forgetConversation(routineId, conversation.id);
+                postAlert("", getString(R.string.agent_routine_failed_title, routine.name), routine.name,
+                        getString(R.string.agent_status_config_required));
+                return;
+            }
+            // Older runs make room.
+            while (routine.conversations.size() > ROUTINE_KEPT_RUNS) {
+                String old = routine.conversations.get(0);
+                routine.conversations.remove(0);
+                store.forgetConversation(routineId, old);
+                Run oldRun = mRuns.get(old);
+                if (oldRun != null && oldRun.running) {
+                    continue;
+                }
+                mRuns.remove(old);
+                AgentRunLog.delete(this, old);
+                AgentConversations.removeFromBackground(this, old);
+            }
+        } catch (java.io.IOException | RuntimeException e) {
+            android.util.Log.w("AgentService", "routine not started: " + routineId, e);
+            return;
+        }
+        AgentConversations.addFromBackground(this, conversation);
+        List<String> extraDirs = new java.util.ArrayList<>();
+        extraDirs.add(AgentAttachments.dir().getAbsolutePath());
+        for (java.io.File root : AgentExtensions.get(this).skillRoots()) {
+            extraDirs.add(root.getAbsolutePath());
+        }
+        AgentConfig config = AgentConfig.builder()
+                .baseUrl(baseUrl)
+                .apiKey(AgentPrefs.apiKey(this))
+                .model(model)
+                .systemPrompt(AgentPrefs.systemPrompt(this))
+                .workingDir(workDir)
+                .extraDirs(extraDirs)
+                .extraBody(AgentProviders.reasoningBody(this, AgentProviders.active(this), model))
+                .contextWindow(prefs.getInt(AgentPrefs.CONTEXT_WINDOW_OVERRIDE, 0))
+                .compactThreshold(prefs.getBoolean(AgentPrefs.AUTO_COMPACT, true) ? AgentPrefs.COMPACT_THRESHOLD : 2.0)
+                .build();
+        sendPrompt(routine.prompt, null, config, conversation.id, MODE_ASK, 0, null, routine);
+    }
+
+    private void sendPrompt(String prompt, List<String> images, AgentConfig config, String conversationId,
+                            String permissionMode, int baseItems, Callback callback,
+                            com.termux.agent.core.routine.Routine routine) {
         if (mDestroyed || TextUtils.isEmpty(prompt) || config == null) {
             return;
         }
@@ -647,12 +743,19 @@ public final class AgentService extends Service {
                 return;
             }
             run = new Run(id, baseItems);
+            if (routine != null) {
+                run.routineId = routine.id;
+                run.routineName = routine.name;
+                run.routineAllTools = routine.allTools();
+            }
             mRuns.put(id, run);
         }
         AgentRunLog.delete(this, id);
         setPermissionMode(id, permissionMode);
         run.prompt = prompt;
-        cancelAlert(this);
+        if (routine == null) {
+            cancelAlert(this);
+        }
         startForegroundNotification(
                 getString(R.string.agent_notification_running_title),
                 getString(R.string.agent_notification_running_text),
@@ -709,6 +812,26 @@ public final class AgentService extends Service {
             if (AgentPrefs.get(this).getBoolean(AgentPrefs.OPENUI, true)) {
                 extra.append("\n\n").append(com.termux.app.openui.OpenUiLibrary.systemPrompt());
             }
+            java.text.SimpleDateFormat nowFormat = new java.text.SimpleDateFormat("EEEE yyyy-MM-dd HH:mm", java.util.Locale.US);
+            extra.append("\n\n## Now\n").append(nowFormat.format(new java.util.Date())).append(" (time zone ")
+                    .append(java.util.TimeZone.getDefault().getID()).append("), when this message was sent.");
+            if (AgentAssistant.memoryEnabled(this)) {
+                extra.append("\n\n").append(AgentAssistant.memory(this).promptSection(run.routineId == null));
+            }
+            if (run.routineId != null) {
+                extra.append("\n\n## Scheduled run\nThis is your routine \"").append(run.routineName)
+                        .append("\", started by its schedule. The user is not watching and cannot answer questions,"
+                                + " so do not ask any: do the task below and end with the message for the user,"
+                                + " which they get as a notification. Put what matters in its first sentence. If"
+                                + " there is nothing worth telling them, answer exactly ")
+                        .append(com.termux.agent.core.routine.Routine.STATUS_SILENT_REPLY)
+                        .append(" and nothing else. ")
+                        .append(run.routineAllTools
+                                ? "Saved passwords are not available in a scheduled run."
+                                : "You can read files, load skills, look at earlier conversations and use the browser."
+                                + " Tools that change things (shell, write and others) and saved passwords are refused"
+                                + " here: do not retry them, finish with what you have and say what you could not do.");
+            }
             String skillSection = SkillLoader.systemPromptSection(skills);
             if (!skillSection.isEmpty()) {
                 extra.append("\n\n").append(skillSection);
@@ -724,6 +847,13 @@ public final class AgentService extends Service {
             if (extra.length() > 0) {
                 String base = config.systemPrompt() == null ? "" : config.systemPrompt();
                 config = config.toBuilder().systemPrompt(base + extra).build();
+            }
+            if (run.routineId != null) {
+                // Said again next to the task, where models heed it; the chat shows the task alone.
+                prompt = prompt + "\n\n(This is a scheduled run and nobody is reading along. Your last message is"
+                        + " sent to the user as a notification. If the task leaves nothing worth telling them,"
+                        + " that last message must be exactly "
+                        + com.termux.agent.core.routine.Routine.STATUS_SILENT_REPLY + " and nothing else.)";
             }
             try {
                 String expanded = SkillLoader.expandCommand(prompt, skills);
@@ -999,6 +1129,39 @@ public final class AgentService extends Service {
         run.log.onRunningChanged(false);
         run.log.onStatus(status);
         boolean stoppedByUser = !error && getString(R.string.agent_status_stopped).equals(status);
+        String alertTitle = getString(error ? R.string.agent_notification_error_title : R.string.agent_notification_reply_title);
+        String alertAbout = preview(run.prompt);
+        if (run.routineId != null) {
+            boolean silent = !error && run.reply != null
+                    && run.reply.contains(com.termux.agent.core.routine.Routine.STATUS_SILENT_REPLY);
+            com.termux.agent.core.routine.Routine after = null;
+            try {
+                after = AgentAssistant.routines(this).finished(run.routineId,
+                        error ? com.termux.agent.core.routine.Routine.STATUS_ERROR
+                                : silent ? com.termux.agent.core.routine.Routine.STATUS_SILENT
+                                : com.termux.agent.core.routine.Routine.STATUS_OK,
+                        preview(run.reply));
+            } catch (java.io.IOException | RuntimeException e) {
+                android.util.Log.w("AgentService", "routine result not recorded", e);
+            }
+            if (silent && !shown) {
+                // Nothing to tell: no notification, and no conversation left behind.
+                mRuns.remove(run.id, run);
+                AgentRunLog.delete(this, run.id);
+                AgentConversations.removeFromBackground(this, run.id);
+                try {
+                    AgentAssistant.routines(this).forgetConversation(run.routineId, run.id);
+                } catch (java.io.IOException | RuntimeException ignored) {
+                }
+                notifyRunsChanged();
+                return;
+            }
+            alertAbout = getString(R.string.agent_routine_about);
+            alertTitle = error
+                    ? getString(after != null && !after.enabled && after.failures >= com.termux.agent.core.routine.RoutineStore.MAX_FAILURES
+                            ? R.string.agent_routine_paused_title : R.string.agent_routine_failed_title, run.routineName)
+                    : run.routineName;
+        }
         if (!shown) {
             // Nobody saw it end: keep it until the conversation is opened.
             run.log.save(this, run.id);
@@ -1009,11 +1172,7 @@ public final class AgentService extends Service {
                 if (TextUtils.isEmpty(text)) {
                     text = status;
                 }
-                postAlert(
-                        run.id,
-                        getString(error ? R.string.agent_notification_error_title : R.string.agent_notification_reply_title),
-                        preview(run.prompt),
-                        text);
+                postAlert(run.id, alertTitle, alertAbout, text);
             } else if (!shown) {
                 RunsListener listener = mRunsListener;
                 if (listener != null) {
@@ -1033,7 +1192,17 @@ public final class AgentService extends Service {
         registry.add(new TermuxApiTool());
         registry.add(new com.termux.agent.core.tool.AgentTool());
         registry.add(new com.termux.agent.core.tool.SubAgentsTool());
-        registry.add(new com.termux.agent.core.tool.SecretsTool());
+        boolean routine = run.routineId != null;
+        registry.add(new AgentConversationsTool(this, run.id));
+        if (!routine) {
+            // A scheduled run reads its memory but changes nothing that outlasts it.
+            registry.add(new com.termux.agent.core.tool.SecretsTool());
+            if (AgentAssistant.memoryEnabled(this)) {
+                registry.add(new com.termux.agent.core.memory.MemoryTool(AgentAssistant.memory(this)));
+            }
+            registry.add(new com.termux.agent.core.routine.RoutinesTool(AgentAssistant.routines(this)));
+            registry.add(new com.termux.agent.core.skill.SkillManageTool(AgentExtensions.get(this).skillsDir()));
+        }
         if (AgentPrefs.get(this).getBoolean(AgentPrefs.BROWSER, true)) {
             registry.add(new com.termux.app.browser.BrowserTool(this, run.id, preview(run.prompt)));
         }
@@ -1092,6 +1261,9 @@ public final class AgentService extends Service {
 
             @Override
             public boolean request(String name, String description, String reason, boolean withLogin) {
+                if (run.routineId != null) {
+                    return false;
+                }
                 return askSecret(run, name, description, reason, withLogin);
             }
         });
@@ -1137,6 +1309,19 @@ public final class AgentService extends Service {
     }
 
     private PermissionDecision askPermission(Run run, ToolCall call, JsonObject args) {
+        if (run.routineId != null) {
+            // Nobody is there to ask: the routine's own limits decide.
+            if (!secretsUsed(call).isEmpty()) {
+                return PermissionDecision.deny("saved passwords cannot be used in a scheduled run");
+            }
+            if (run.routineAllTools || ROUTINE_READ_TOOLS.contains(call.name())
+                    || AgentExtensions.get(this).plugins().autoApproved(call.name())) {
+                return PermissionDecision.allow();
+            }
+            return PermissionDecision.deny("this is a scheduled run and the user is not here to allow " + call.name()
+                    + ". This routine may only read and look things up. Do not retry: finish with what you have"
+                    + " and tell the user what you could not do");
+        }
         if (autoAllowed(run, call)) {
             return PermissionDecision.allow();
         }
@@ -1181,8 +1366,20 @@ public final class AgentService extends Service {
                 return false;
             }
         }
+        if (com.termux.agent.core.routine.RoutinesTool.NAME.equals(call.name())) {
+            // Setting up something that runs later, unwatched, is always shown to the user first.
+            try {
+                return com.termux.agent.core.routine.RoutinesTool.readOnly(
+                        com.google.gson.JsonParser.parseString(call.arguments()).getAsJsonObject());
+            } catch (RuntimeException e) {
+                return false;
+            }
+        }
         return MODE_FREE.equals(mPermissionModes.get(run.id))
                 || mAlwaysAllowedTools.contains(call.name())
+                // Its own notes, and reading earlier conversations.
+                || com.termux.agent.core.memory.MemoryTool.NAME.equals(call.name())
+                || AgentConversationsTool.NAME.equals(call.name())
                 || AgentExtensions.get(this).plugins().autoApproved(call.name())
                 // Starting or managing a sub-agent runs nothing; its own calls still ask.
                 || com.termux.agent.core.tool.AgentTool.NAME.equals(call.name())

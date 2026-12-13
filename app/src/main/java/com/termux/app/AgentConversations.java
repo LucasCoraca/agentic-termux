@@ -61,6 +61,75 @@ public final class AgentConversations {
     private AgentConversations() {
     }
 
+    /** The chat screen, while it is open: it holds the conversations and writes them. */
+    public interface Owner {
+        /** Called on any thread. */
+        void add(Conversation conversation);
+
+        void remove(String id);
+    }
+
+    private static volatile Owner sOwner;
+
+    public static void setOwner(Owner owner) {
+        sOwner = owner;
+    }
+
+    public static void clearOwner(Owner owner) {
+        if (sOwner == owner) {
+            sOwner = null;
+        }
+    }
+
+    /** Adds a conversation made outside the chat screen (a routine's run). */
+    public static void addFromBackground(Context context, Conversation conversation) {
+        Owner owner = sOwner;
+        if (owner != null) {
+            owner.add(conversation);
+            return;
+        }
+        synchronized (AgentConversations.class) {
+            List<Conversation> all = load(context);
+            all.add(0, conversation);
+            writeNow(context, all);
+        }
+    }
+
+    /** Removes a conversation from outside the chat screen. */
+    public static void removeFromBackground(Context context, String id) {
+        Owner owner = sOwner;
+        if (owner != null) {
+            owner.remove(id);
+            return;
+        }
+        synchronized (AgentConversations.class) {
+            List<Conversation> all = load(context);
+            if (all.removeIf(c -> c.id.equals(id))) {
+                writeNow(context, all);
+            }
+        }
+    }
+
+    private static void writeNow(Context context, List<Conversation> conversations) {
+        try {
+            JSONObject root = new JSONObject();
+            JSONArray array = new JSONArray();
+            for (Conversation conversation : conversations) {
+                array.put(toJson(conversation));
+            }
+            root.put("version", 1);
+            root.put("conversations", array);
+            final String json = root.toString();
+            final File file = fileFor(context);
+            // Through the writer, so it cannot land between another save's steps; wait for it.
+            WRITER.submit(() -> write(file, json)).get(10, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (JSONException | java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+            android.util.Log.w("AgentConversations", "could not save", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     public static Conversation create() {
         return new Conversation(UUID.randomUUID().toString());
     }

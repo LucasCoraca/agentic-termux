@@ -144,6 +144,20 @@
             android:theme="@style/Theme.Agent" />
 
         <activity
+            android:name=".app.activities.AgentMemoryActivity"
+            android:exported="false"
+            android:label="@string/agent_memory_title"
+            android:parentActivityName=".app.activities.AgentSettingsActivity"
+            android:theme="@style/Theme.Agent" />
+
+        <activity
+            android:name=".app.activities.AgentRoutinesActivity"
+            android:exported="false"
+            android:label="@string/agent_routines_title"
+            android:parentActivityName=".app.activities.AgentSettingsActivity"
+            android:theme="@style/Theme.Agent" />
+
+        <activity
             android:name=".app.activities.AgentSecretsActivity"
             android:exported="false"
             android:label="@string/agent_secrets_title"
@@ -244,6 +258,15 @@
         <receiver
             android:name=".app.TermuxOpenReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".app.AgentAssistant$Receiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name=".app.event.SystemEventReceiver"

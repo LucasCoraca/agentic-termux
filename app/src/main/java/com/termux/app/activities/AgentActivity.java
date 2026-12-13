@@ -286,6 +286,31 @@ public final class AgentActivity extends AppCompatActivity {
     }
 
     /** Says what happened in a conversation that is not on screen. */
+    /** Conversations made or removed while this screen is open, by a routine's run. */
+    private final AgentConversations.Owner mConversationOwner = new AgentConversations.Owner() {
+        @Override
+        public void add(AgentConversations.Conversation conversation) {
+            mMainHandler.post(() -> {
+                mConversations.add(0, conversation);
+                AgentConversations.save(AgentActivity.this, mConversations);
+                refreshDrawer();
+            });
+        }
+
+        @Override
+        public void remove(String id) {
+            mMainHandler.post(() -> {
+                if (mConversation != null && id.equals(mConversation.id)) {
+                    return; // It is being read.
+                }
+                if (mConversations.removeIf(conversation -> conversation.id.equals(id))) {
+                    AgentConversations.save(AgentActivity.this, mConversations);
+                    refreshDrawer();
+                }
+            });
+        }
+    };
+
     private void noticeOther(String conversationId, int message) {
         refreshDrawer();
         for (AgentConversations.Conversation conversation : mConversations) {
@@ -606,6 +631,9 @@ public final class AgentActivity extends AppCompatActivity {
         setRunningUi(false);
         loadConversations();
         AgentService.setRunsListener(mRunsListener);
+        AgentConversations.setOwner(mConversationOwner);
+        // Alarms do not survive the app being force-stopped: plan the routines again.
+        mBackground.execute(() -> com.termux.app.AgentAssistant.schedule(getApplicationContext()));
         prepareRunReplay();
         renderConversation(mConversation);
         updateModeButton();
@@ -803,6 +831,7 @@ public final class AgentActivity extends AppCompatActivity {
         mBackground.shutdownNow();
         mAttachExecutor.shutdownNow();
         AgentService.clearRunsListener(mRunsListener);
+        AgentConversations.clearOwner(mConversationOwner);
         dismissSecretDialog();
         AgentService service = AgentService.getInstance();
         if (service != null) {
@@ -1847,6 +1876,9 @@ public final class AgentActivity extends AppCompatActivity {
             // For a secret, "always" lasts as long as the app keeps running, and only in this conversation.
             ((TextView) findViewById(R.id.agent_permission_always)).setText(secrets.isEmpty()
                     ? R.string.agent_permission_always_allow : R.string.agent_permission_session_allow);
+            // A routine runs later with nobody watching: each one is approved on its own.
+            findViewById(R.id.agent_permission_always).setVisibility(
+                    com.termux.agent.core.routine.RoutinesTool.NAME.equals(call.name()) ? View.GONE : View.VISIBLE);
             String title = secrets.isEmpty()
                     ? getString(R.string.agent_permission_request, toolLabel(call.name()))
                     : getString(R.string.agent_permission_request_secret, toolLabel(call.name()),
@@ -3485,6 +3517,21 @@ public final class AgentActivity extends AppCompatActivity {
                 commandView.setText(summary);
                 commandView.setVisibility(View.VISIBLE);
             }
+        } else if (com.termux.agent.core.memory.MemoryTool.NAME.equals(name)
+                || com.termux.agent.core.routine.RoutinesTool.NAME.equals(name)
+                || com.termux.agent.core.skill.SkillManageTool.NAME.equals(name)
+                || com.termux.app.AgentConversationsTool.NAME.equals(name)) {
+            // "add: Prefers short answers", "create Morning briefing · daily at 7am", "search insurance"…
+            String action = extractArg(args, "action");
+            String what = firstNonEmpty(extractArg(args, "name"), extractArg(args, "content"), extractArg(args, "query"),
+                    extractArg(args, "old_text"), extractArg(args, "id"));
+            String schedule = extractArg(args, "schedule");
+            String summary = action + (TextUtils.isEmpty(what) ? "" : ": " + what.replace('\n', ' '))
+                    + (TextUtils.isEmpty(schedule) ? "" : " · " + schedule);
+            if (commandView != null && !TextUtils.isEmpty(summary)) {
+                commandView.setText(summary);
+                commandView.setVisibility(View.VISIBLE);
+            }
         } else if ("browser".equals(name)) {
             String summary = browserSummary(args);
             if (commandView != null && !TextUtils.isEmpty(summary)) {
@@ -3597,6 +3644,15 @@ public final class AgentActivity extends AppCompatActivity {
                 }
             });
         }
+    }
+
+    private static String firstNonEmpty(String... values) {
+        for (String value : values) {
+            if (!TextUtils.isEmpty(value)) {
+                return value;
+            }
+        }
+        return "";
     }
 
     private void finishToolCard(final String id, final String name, final String result) {
