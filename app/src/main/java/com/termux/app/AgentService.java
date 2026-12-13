@@ -61,6 +61,14 @@ public final class AgentService extends Service {
         void deny();
     }
 
+    /** Answers a request to enter a secret; see {@link Callback#onSecretRequest}. */
+    public interface SecretCallback {
+        /** The user entered it; {@code login} is the account's login name when that was asked for too. */
+        void save(String login, String value);
+
+        void cancel();
+    }
+
     public interface Callback {
         default void onRunningChanged(boolean running) {
         }
@@ -137,6 +145,16 @@ public final class AgentService extends Service {
 
         default void onPermissionRequest(ToolCall call, JsonObject args, PermissionCallback permissionCallback) {
         }
+
+        /**
+         * The agent needs a password or other private value: ask the user to enter it. The value
+         * goes to {@code secretCallback} and is never shown to the model. {@code reason} is the
+         * agent's explanation of what it is for; with {@code withLogin} the account's login name is
+         * asked for as well.
+         */
+        default void onSecretRequest(String name, String reason, boolean withLogin, SecretCallback secretCallback) {
+            secretCallback.cancel();
+        }
     }
 
     /** Told about every conversation's run, shown or not: for the conversation list and notices. */
@@ -181,6 +199,12 @@ public final class AgentService extends Service {
         PermissionCallback pendingPermission;
         String pendingTitle;
         Callback pendingShownTo;
+        /** The secret the user is asked to enter, if any. Guarded by this. */
+        String pendingSecretName;
+        String pendingSecretReason;
+        boolean pendingSecretLogin;
+        SecretCallback pendingSecret;
+        Callback pendingSecretShownTo;
 
         Run(String id, int baseItems) {
             this.id = id;
@@ -215,11 +239,17 @@ public final class AgentService extends Service {
     private void showPermissionNotice() {
         Run waiting = null;
         String tool = null;
+        String secret = null;
         for (Run run : mRuns.values()) {
             synchronized (run) {
                 if (run.pendingCall != null) {
                     waiting = run;
                     tool = run.pendingCall.name();
+                    break;
+                }
+                if (run.pendingSecretName != null) {
+                    waiting = run;
+                    secret = run.pendingSecretName;
                     break;
                 }
             }
@@ -243,7 +273,9 @@ public final class AgentService extends Service {
                     waiting.id,
                     getString(R.string.agent_notification_permission_title),
                     preview(waiting.prompt),
-                    getString(R.string.agent_notification_permission_tool, tool));
+                    secret != null
+                            ? getString(R.string.agent_notification_secret, secret)
+                            : getString(R.string.agent_notification_permission_tool, tool));
         }
     }
 
@@ -273,6 +305,8 @@ public final class AgentService extends Service {
     private final Map<String, String> mPermissionModes = new ConcurrentHashMap<>();
     private volatile String mActiveConversationId = "";
     private final Set<String> mAlwaysAllowedTools = Collections.synchronizedSet(new HashSet<>());
+    /** Per conversation: the secrets the user said its tools may use without asking each time. */
+    private final Map<String, Set<String>> mAllowedSecrets = new java.util.concurrent.ConcurrentHashMap<>();
     /** Runs by conversation id: the ones going on, and finished ones no screen has shown yet. */
     private final Map<String, Run> mRuns = new ConcurrentHashMap<>();
     private static volatile RunsListener mRunsListener;
@@ -389,6 +423,7 @@ public final class AgentService extends Service {
         if (run != null && callback != null) {
             run.log.attach(callback);
             presentPermission(run);
+            presentSecret(run);
         }
     }
 
@@ -411,6 +446,9 @@ public final class AgentService extends Service {
         synchronized (run) {
             if (run.pendingShownTo == callback) {
                 run.pendingShownTo = null; // Shown again when the conversation is opened.
+            }
+            if (run.pendingSecretShownTo == callback) {
+                run.pendingSecretShownTo = null;
             }
         }
     }
@@ -442,7 +480,7 @@ public final class AgentService extends Service {
             return false;
         }
         synchronized (run) {
-            return run.pendingCall != null;
+            return run.pendingCall != null || run.pendingSecretName != null;
         }
     }
 
@@ -485,6 +523,7 @@ public final class AgentService extends Service {
         synchronized (mSessions) {
             mSessions.remove(conversationId == null ? "" : conversationId);
         }
+        mAllowedSecrets.remove(conversationId == null ? "" : conversationId);
     }
 
     /** Estimated tokens the conversation occupies, or -1 when the service has no history for it. */
@@ -565,11 +604,16 @@ public final class AgentService extends Service {
             engine.cancel();
         }
         PermissionCallback pending;
+        SecretCallback pendingSecret;
         synchronized (run) {
             pending = run.pendingPermission;
+            pendingSecret = run.pendingSecret;
         }
         if (pending != null) {
             pending.deny(); // Nothing stays waiting on a prompt of a stopped run.
+        }
+        if (pendingSecret != null) {
+            pendingSecret.cancel();
         }
     }
 
@@ -989,6 +1033,7 @@ public final class AgentService extends Service {
         registry.add(new TermuxApiTool());
         registry.add(new com.termux.agent.core.tool.AgentTool());
         registry.add(new com.termux.agent.core.tool.SubAgentsTool());
+        registry.add(new com.termux.agent.core.tool.SecretsTool());
         if (AgentPrefs.get(this).getBoolean(AgentPrefs.BROWSER, true)) {
             registry.add(new com.termux.app.browser.BrowserTool(this, run.id, preview(run.prompt)));
         }
@@ -1028,6 +1073,28 @@ public final class AgentService extends Service {
                 new ProcessCommandRunner(termuxShellPath(), shellEnv()),
                 (call, args) -> askPermission(run, call, args),
                 session);
+        final Context app = getApplicationContext();
+        engine.setSecrets(new com.termux.agent.core.tool.SecretStore() {
+            @Override
+            public Map<String, String> list() {
+                return AgentSecrets.list(app);
+            }
+
+            @Override
+            public String get(String name) {
+                return AgentSecrets.get(app, name);
+            }
+
+            @Override
+            public String login(String name) {
+                return AgentSecrets.login(app, name);
+            }
+
+            @Override
+            public boolean request(String name, String description, String reason, boolean withLogin) {
+                return askSecret(run, name, description, reason, withLogin);
+            }
+        });
         // Each sub-agent gets its own browser, freed when it finishes.
         engine.setSubAgentHooks(new AgentEngine.SubAgentHooks() {
             @Override
@@ -1094,13 +1161,34 @@ public final class AgentService extends Service {
         }
     }
 
+    /** The saved secrets a call would be given, or none if its tool passes placeholders on. */
+    private static List<String> secretsUsed(ToolCall call) {
+        if (com.termux.agent.core.tool.AgentTool.NAME.equals(call.name())
+                || com.termux.agent.core.tool.SubAgentsTool.NAME.equals(call.name())
+                || com.termux.agent.core.tool.SecretsTool.NAME.equals(call.name())) {
+            return Collections.emptyList();
+        }
+        return com.termux.agent.core.tool.Secrets.used(call.arguments());
+    }
+
     private boolean autoAllowed(Run run, ToolCall call) {
+        List<String> secrets = secretsUsed(call);
+        if (!secrets.isEmpty()) {
+            // A call that is handed a secret is shown to the user, whatever the mode, until they
+            // choose "always allow" for that secret in this conversation.
+            Set<String> allowed = mAllowedSecrets.get(run.id);
+            if (allowed == null || !allowed.containsAll(secrets)) {
+                return false;
+            }
+        }
         return MODE_FREE.equals(mPermissionModes.get(run.id))
                 || mAlwaysAllowedTools.contains(call.name())
                 || AgentExtensions.get(this).plugins().autoApproved(call.name())
                 // Starting or managing a sub-agent runs nothing; its own calls still ask.
                 || com.termux.agent.core.tool.AgentTool.NAME.equals(call.name())
                 || com.termux.agent.core.tool.SubAgentsTool.NAME.equals(call.name())
+                // Shows names only, or asks the user itself.
+                || com.termux.agent.core.tool.SecretsTool.NAME.equals(call.name())
                 // Only reads the skill's instructions.
                 || SkillTool.NAME.equals(call.name());
     }
@@ -1150,7 +1238,18 @@ public final class AgentService extends Service {
             @Override
             public void allow(boolean alwaysAllow) {
                 if (alwaysAllow) {
-                    mAlwaysAllowedTools.add(call.name());
+                    List<String> secrets = secretsUsed(call);
+                    if (secrets.isEmpty()) {
+                        mAlwaysAllowedTools.add(call.name());
+                    } else {
+                        // Remembered for these secrets in this conversation, not for the tool.
+                        Set<String> allowed = mAllowedSecrets.get(run.id);
+                        if (allowed == null) {
+                            allowed = Collections.synchronizedSet(new HashSet<>());
+                            mAllowedSecrets.put(run.id, allowed);
+                        }
+                        allowed.addAll(secrets);
+                    }
                 }
                 decision.set(PermissionDecision.allow());
                 latch.countDown();
@@ -1203,6 +1302,120 @@ public final class AgentService extends Service {
                 getString(R.string.agent_notification_running_text),
                 true);
         return decision.get();
+    }
+
+    /**
+     * Asks the user to enter a secret for this run and saves it. Blocks the asking agent until
+     * they do, decline, or the request lapses. Prompts of one run are shown one at a time.
+     */
+    private boolean askSecret(final Run run, final String name, final String description, final String reason,
+                              final boolean withLogin) {
+        int stops = run.stopCount.get();
+        try {
+            run.permissionLock.lockInterruptibly();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        try {
+            if (run.stopCount.get() != stops) {
+                return false;
+            }
+            final CountDownLatch latch = new CountDownLatch(1);
+            final AtomicReference<String> entered = new AtomicReference<>();
+            final AtomicReference<String> enteredLogin = new AtomicReference<>();
+            SecretCallback callback = new SecretCallback() {
+                @Override
+                public void save(String login, String value) {
+                    enteredLogin.set(login);
+                    entered.set(value);
+                    latch.countDown();
+                }
+
+                @Override
+                public void cancel() {
+                    latch.countDown();
+                }
+            };
+            boolean shown = run.log.live() != null;
+            synchronized (run) {
+                run.pendingSecretName = name;
+                run.pendingSecretReason = reason == null || reason.isEmpty() || reason.equals(description)
+                        ? description : description + "\n" + reason;
+                run.pendingSecretLogin = withLogin;
+                run.pendingSecret = callback;
+                run.pendingSecretShownTo = null;
+            }
+            showPermissionNotice();
+            presentSecret(run);
+            if (!shown && sUiVisible) {
+                RunsListener listener = mRunsListener;
+                if (listener != null) {
+                    listener.onBackgroundPermission(run.id, com.termux.agent.core.tool.SecretsTool.NAME);
+                }
+            }
+            try {
+                if (!latch.await(shown ? 10 : 30, TimeUnit.MINUTES)) {
+                    return false;
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            } finally {
+                synchronized (run) {
+                    run.pendingSecretName = null;
+                    run.pendingSecretReason = null;
+                    run.pendingSecret = null;
+                    run.pendingSecretShownTo = null;
+                }
+                cancelAlert(this);
+                run.log.onStatus(getString(R.string.agent_status_running));
+                startForegroundNotification(
+                        getString(R.string.agent_notification_running_title),
+                        getString(R.string.agent_notification_running_text),
+                        true);
+            }
+            String value = entered.get();
+            if (value == null || value.isEmpty()) {
+                return false;
+            }
+            try {
+                // Asked for again without the login name: the one saved before still goes with it.
+                String login = withLogin ? enteredLogin.get() : AgentSecrets.login(this, name);
+                AgentSecrets.put(this, name, value, description, login);
+                return true;
+            } catch (Exception e) {
+                android.util.Log.w("AgentService", "could not save secret " + name, e);
+                return false;
+            }
+        } finally {
+            run.permissionLock.unlock();
+        }
+    }
+
+    /** Shows the run's waiting secret request on the screen, if it shows this conversation. */
+    private void presentSecret(Run run) {
+        String name;
+        String reason;
+        boolean withLogin;
+        SecretCallback callback;
+        Callback screen = run.log.live();
+        synchronized (run) {
+            if (run.pendingSecretName == null || screen == null || run.pendingSecretShownTo == screen) {
+                return;
+            }
+            run.pendingSecretShownTo = screen;
+            name = run.pendingSecretName;
+            reason = run.pendingSecretReason;
+            withLogin = run.pendingSecretLogin;
+            callback = run.pendingSecret;
+        }
+        try {
+            screen.onStatus(getString(R.string.agent_status_secret));
+            screen.onSecretRequest(name, reason, withLogin, callback);
+        } catch (Exception e) {
+            callback.cancel();
+        }
     }
 
     private void handlePending() {

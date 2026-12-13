@@ -56,6 +56,7 @@ public final class AgentCli {
         registry.add(new ListTool());
         registry.add(new com.termux.agent.core.tool.AgentTool());
         registry.add(new com.termux.agent.core.tool.SubAgentsTool());
+        registry.add(new com.termux.agent.core.tool.SecretsTool());
 
         OkHttpClient httpClient = new OkHttpClient();
         AgentEngine engine = new AgentEngine(
@@ -64,6 +65,8 @@ public final class AgentCli {
                 registry,
                 new ProcessCommandRunner(),
                 new AlwaysAllowPermission());
+
+        engine.setSecrets(consoleSecrets());
 
         PrintStream out = System.out;
         final boolean[] inThinking = {false};
@@ -171,5 +174,48 @@ public final class AgentCli {
         }
         String flat = value.replace('\n', ' ');
         return flat.length() <= max ? flat : flat.substring(0, max) + "...";
+    }
+
+    /**
+     * Secrets kept in memory for this run: those given as AGENT_CLI_SECRET_NAME environment
+     * variables, and those typed at the terminal when the agent asks.
+     */
+    private static com.termux.agent.core.tool.SecretStore consoleSecrets() {
+        final java.util.Map<String, String> values = new java.util.concurrent.ConcurrentHashMap<>();
+        for (java.util.Map.Entry<String, String> entry : System.getenv().entrySet()) {
+            if (entry.getKey().startsWith("AGENT_CLI_SECRET_") && !entry.getValue().isEmpty()) {
+                values.put(entry.getKey().substring("AGENT_CLI_SECRET_".length()), entry.getValue());
+            }
+        }
+        return new com.termux.agent.core.tool.SecretStore() {
+            @Override
+            public java.util.Map<String, String> list() {
+                java.util.Map<String, String> names = new java.util.TreeMap<>();
+                for (String name : values.keySet()) {
+                    names.put(name, "");
+                }
+                return names;
+            }
+
+            @Override
+            public String get(String name) {
+                return values.get(name);
+            }
+
+            @Override
+            public boolean request(String name, String description, String reason, boolean withLogin) {
+                java.io.Console console = System.console();
+                if (console == null) {
+                    return false;
+                }
+                char[] typed = console.readPassword("%nThe agent asks for %s%s%nEnter it (empty to decline): ",
+                        name, description == null || description.isEmpty() ? "" : " (" + description + ")");
+                if (typed == null || typed.length == 0) {
+                    return false;
+                }
+                values.put(name, new String(typed));
+                return true;
+            }
+        };
     }
 }

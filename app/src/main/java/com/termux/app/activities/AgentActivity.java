@@ -305,6 +305,7 @@ public final class AgentActivity extends AppCompatActivity {
                     mRetrying = false;
                     stopRetryCountdown();
                     hidePermissionPanel();
+                    dismissSecretDialog();
                     resetCurrentAssistant();
                     saveConversation();
                     // The run is in the saved conversation now: no need to replay it again.
@@ -439,6 +440,11 @@ public final class AgentActivity extends AppCompatActivity {
         public void onPermissionRequest(ToolCall call, JsonObject args, AgentService.PermissionCallback permissionCallback) {
             // Called on the asking agent's thread: a sub-agent's prompt says which one it is.
             showPermissionDialog(call, args, permissionCallback, com.termux.agent.core.tool.AgentTool.currentTitle());
+        }
+
+        @Override
+        public void onSecretRequest(String name, String reason, boolean withLogin, AgentService.SecretCallback secretCallback) {
+            mMainHandler.post(() -> showSecretRequest(name, reason, withLogin, secretCallback));
         }
 
         @Override
@@ -791,6 +797,7 @@ public final class AgentActivity extends AppCompatActivity {
         mBackground.shutdownNow();
         mAttachExecutor.shutdownNow();
         AgentService.clearRunsListener(mRunsListener);
+        dismissSecretDialog();
         AgentService service = AgentService.getInstance();
         if (service != null) {
             service.detach(mServiceCallback); // Runs go on; a later screen catches up with them.
@@ -1192,6 +1199,7 @@ public final class AgentActivity extends AppCompatActivity {
         if (mTts.isSpeaking()) {
             menu.getMenu().add(0, 8, 4, R.string.agent_menu_stop_speaking);
         }
+        menu.getMenu().add(0, 13, 4, R.string.agent_secrets_title);
         menu.getMenu().add(0, 12, 4, R.string.agent_plugins_title);
         menu.getMenu().add(0, 5, 4, R.string.agent_settings);
         menu.getMenu().add(0, 6, 5, R.string.agent_menu_terminal);
@@ -1211,6 +1219,9 @@ public final class AgentActivity extends AppCompatActivity {
                     return true;
                 case 12:
                     startActivity(new android.content.Intent(this, AgentPluginsActivity.class));
+                    return true;
+                case 13:
+                    showSecretsManager();
                     return true;
                 case 5:
                     showSettingsDialog();
@@ -1384,18 +1395,27 @@ public final class AgentActivity extends AppCompatActivity {
         mRetrying = false;
         stopRetryCountdown();
         hidePermissionPanel(); // Not answered: it is asked again when the conversation is back.
+        dismissSecretDialog();
         resetCurrentAssistant();
         mRunning = false;
         setRunningUi(false);
+        // The status line belongs to the conversation that is leaving.
+        setStatus(getString(R.string.agent_status_idle));
+    }
+
+    /** A new, empty conversation with the user's defaults: working folder and permission mode. */
+    private AgentConversations.Conversation createConversation() {
+        AgentConversations.Conversation conversation = AgentConversations.create();
+        conversation.workDir = AgentPrefs.newConversationWorkDir(this);
+        if (getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean(AgentPrefs.DEFAULT_FREE_MODE, false)) {
+            conversation.permissionMode = AgentConversations.Conversation.MODE_FREE;
+        }
+        return conversation;
     }
 
     private void newConversationNow() {
         closeConversationUi();
-        mConversation = AgentConversations.create();
-        mConversation.workDir = AgentPrefs.newConversationWorkDir(this);
-        if (getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean(AgentPrefs.DEFAULT_FREE_MODE, false)) {
-            mConversation.permissionMode = AgentConversations.Conversation.MODE_FREE;
-        }
+        mConversation = createConversation();
         mConversations.add(0, mConversation);
         resetCurrentAssistant();
         clearUi();
@@ -1737,8 +1757,7 @@ public final class AgentActivity extends AppCompatActivity {
         if (shown) {
             AgentConversations.Conversation next;
             if (mConversations.isEmpty()) {
-                next = AgentConversations.create();
-                next.workDir = AgentPrefs.newConversationWorkDir(this);
+                next = createConversation();
                 mConversations.add(next);
             } else {
                 next = mConversations.get(0);
@@ -1754,8 +1773,7 @@ public final class AgentActivity extends AppCompatActivity {
         final java.util.Set<String> seen = AgentConversations.seenImages(mConversations);
         mAttachExecutor.execute(() -> AgentConversations.pruneSeenImages(this, seen));
         if (mConversations.isEmpty()) {
-            mConversation = AgentConversations.create();
-            mConversation.workDir = AgentPrefs.newConversationWorkDir(this);
+            mConversation = createConversation();
             mConversations.add(mConversation);
         } else {
             mConversation = mConversations.get(0);
@@ -1822,7 +1840,15 @@ public final class AgentActivity extends AppCompatActivity {
                 previous.deny();
             }
             mPendingPermission = permissionCallback;
-            String title = getString(R.string.agent_permission_request, toolLabel(call.name()));
+            java.util.List<String> secrets = com.termux.agent.core.tool.Secrets.used(call.arguments());
+            mPendingSecrets = secrets;
+            // For a secret, "always" lasts as long as the app keeps running, and only in this conversation.
+            ((TextView) findViewById(R.id.agent_permission_always)).setText(secrets.isEmpty()
+                    ? R.string.agent_permission_always_allow : R.string.agent_permission_session_allow);
+            String title = secrets.isEmpty()
+                    ? getString(R.string.agent_permission_request, toolLabel(call.name()))
+                    : getString(R.string.agent_permission_request_secret, toolLabel(call.name()),
+                            TextUtils.join(", ", secrets));
             mPermissionTitle.setText(TextUtils.isEmpty(subAgent) ? title
                     : getString(R.string.agent_permission_request_sub, title, subAgent));
             String command = args != null && args.has("command") && args.get("command").isJsonPrimitive()
@@ -1837,8 +1863,21 @@ public final class AgentActivity extends AppCompatActivity {
         });
     }
 
+    /** The secrets the call waiting for an answer would be given; empty for most calls. */
+    private java.util.List<String> mPendingSecrets = java.util.Collections.emptyList();
+
     private void answerPermission(boolean allow, boolean always) {
-        AgentService.PermissionCallback callback = mPendingPermission;
+        final AgentService.PermissionCallback callback = mPendingPermission;
+        if (callback != null && allow && !mPendingSecrets.isEmpty()) {
+            // Handing over a secret takes the owner of the phone: their fingerprint or screen lock.
+            confirmIdentity(getString(R.string.agent_secret_confirm_title, TextUtils.join(", ", mPendingSecrets)), () -> {
+                if (mPendingPermission == callback) {
+                    hidePermissionPanel();
+                    callback.allow(always);
+                }
+            });
+            return;
+        }
         hidePermissionPanel();
         if (callback == null) {
             return;
@@ -1850,8 +1889,248 @@ public final class AgentActivity extends AppCompatActivity {
         }
     }
 
+    /** The dialog asking for a secret, while it is open. */
+    private AlertDialog mSecretDialog;
+
+    /**
+     * Asks the user for a password or other private value the agent needs. What they type goes to
+     * the service, which saves it; the model only learns that it was entered.
+     */
+    private void showSecretRequest(String name, String reason, boolean withLogin, AgentService.SecretCallback callback) {
+        if (isFinishing() || isDestroyed()) {
+            return; // Asked again when the conversation is opened.
+        }
+        dismissSecretDialog();
+        final boolean[] answered = {false};
+        mSecretDialog = secretDialog(
+                getString(R.string.agent_secret_request_title, name),
+                TextUtils.isEmpty(reason) ? getString(R.string.agent_secret_request_hint)
+                        : getString(R.string.agent_secret_request_reason, reason) + "\n\n" + getString(R.string.agent_secret_request_hint),
+                null, withLogin, com.termux.app.AgentSecrets.login(this, name), null,
+                (unused, login, value, note) -> {
+                    answered[0] = true;
+                    callback.save(login, value);
+                },
+                () -> {
+                    answered[0] = true;
+                    callback.cancel();
+                });
+        mSecretDialog.setCanceledOnTouchOutside(false);
+        mSecretDialog.setOnCancelListener(d -> {
+            // Back: the agent is told the user did not enter it.
+            if (!answered[0]) {
+                callback.cancel();
+            }
+        });
+    }
+
+    /** Closes the request without answering it: it is asked again when its conversation is back. */
+    private void dismissSecretDialog() {
+        if (mSecretDialog != null) {
+            mSecretDialog.setOnCancelListener(null);
+            mSecretDialog.dismiss();
+            mSecretDialog = null;
+        }
+    }
+
+    private interface SecretEntered {
+        /** {@code name} is null unless a name was asked for; {@code login} is empty when not given. */
+        void entered(String name, String login, String value, String note);
+    }
+
+    /**
+     * A dialog with a masked field for a secret's value and, when {@code nameHint} is set, a field
+     * for its name; with {@code withLogin} also one for the account's login name, which is not
+     * masked. Save is only possible with a value (and a name).
+     */
+    private AlertDialog secretDialog(String title, String message, String nameHint, boolean withLogin, String login,
+                                     String note, SecretEntered onSave, Runnable onDecline) {
+        int pad = (int) (20 * getResources().getDisplayMetrics().density);
+        android.widget.LinearLayout box = new android.widget.LinearLayout(this);
+        box.setOrientation(android.widget.LinearLayout.VERTICAL);
+        box.setPadding(pad, pad / 2, pad, 0);
+        final EditText nameInput = nameHint == null ? null : new EditText(this);
+        if (nameInput != null) {
+            nameInput.setHint(nameHint);
+            nameInput.setSingleLine(true);
+            nameInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+                    | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            box.addView(nameInput);
+        }
+        // The user's own entries say what they are for; the agent's requests come with that already.
+        final EditText noteInput = onDecline == null ? new EditText(this) : null;
+        if (noteInput != null) {
+            noteInput.setHint(R.string.agent_secret_note_hint);
+            noteInput.setSingleLine(true);
+            noteInput.setText(note == null ? "" : note);
+            box.addView(noteInput);
+        }
+        final EditText loginInput = withLogin ? new EditText(this) : null;
+        if (loginInput != null) {
+            loginInput.setId(R.id.agent_secret_login);
+            loginInput.setHint(nameHint == null ? R.string.agent_secret_login_hint : R.string.agent_secret_login_optional_hint);
+            loginInput.setSingleLine(true);
+            loginInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+            loginInput.setText(login == null ? "" : login);
+            box.addView(loginInput);
+        }
+        final EditText valueInput = new EditText(this);
+        valueInput.setId(R.id.agent_secret_value);
+        valueInput.setHint(R.string.agent_secret_value_hint);
+        valueInput.setSingleLine(true);
+        valueInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        // Passwords are not offered to autofill or learned by the keyboard.
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            valueInput.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        }
+        box.addView(valueInput);
+        android.widget.CheckBox show = new android.widget.CheckBox(this);
+        show.setText(R.string.agent_secret_show);
+        show.setOnCheckedChangeListener((button, checked) -> {
+            int at = valueInput.getSelectionEnd();
+            valueInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | (checked
+                    ? android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                    : android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD));
+            valueInput.setSelection(Math.max(0, at));
+        });
+        box.addView(show);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(message)
+                .setView(box)
+                .setPositiveButton(R.string.agent_secret_save, null)
+                .setNegativeButton(onDecline == null ? R.string.agent_settings_cancel : R.string.agent_secret_decline,
+                        (d, w) -> {
+                            if (onDecline != null) {
+                                onDecline.run();
+                            }
+                        })
+                .create();
+        // The window is kept out of screenshots and the recent apps picture.
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        }
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String name = nameInput == null ? null : com.termux.agent.core.tool.Secrets.normalize(nameInput.getText().toString());
+            String value = valueInput.getText().toString();
+            if (value.isEmpty() || (nameInput != null && name == null)) {
+                Toast.makeText(this, nameInput != null && name == null
+                        ? R.string.agent_secret_need_name : R.string.agent_secret_need_value, Toast.LENGTH_SHORT).show();
+                return;
+            }
+            valueInput.setText("");
+            dialog.dismiss();
+            onSave.entered(name, loginInput == null ? "" : loginInput.getText().toString().trim(), value,
+                    noteInput == null ? null : noteInput.getText().toString().trim());
+        });
+        return dialog;
+    }
+
+    /** The saved secrets: add one, change a value, or delete one. Values are never shown. */
+    private void showSecretsManager() {
+        final java.util.Map<String, String> saved = com.termux.app.AgentSecrets.list(this);
+        final String[] names = saved.keySet().toArray(new String[0]);
+        String[] rows = new String[names.length];
+        for (int i = 0; i < names.length; i++) {
+            String note = saved.get(names[i]);
+            String login = com.termux.app.AgentSecrets.login(this, names[i]);
+            rows[i] = names[i] + (TextUtils.isEmpty(login) ? "" : " · " + login) + (TextUtils.isEmpty(note) ? "" : "\n" + note);
+        }
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle(R.string.agent_secrets_title)
+                .setPositiveButton(R.string.agent_secret_add, (d, w) -> secretDialog(
+                        getString(R.string.agent_secret_add), getString(R.string.agent_secret_add_hint),
+                        getString(R.string.agent_secret_name_hint), true, null, null,
+                        (name, login, value, note) -> saveSecret(name, value, note, login), null))
+                .setNegativeButton(R.string.agent_secrets_close, null);
+        if (names.length == 0) {
+            builder.setMessage(R.string.agent_secrets_empty);
+        } else {
+            builder.setItems(rows, (d, which) -> {
+                final String name = names[which];
+                new AlertDialog.Builder(this)
+                        .setTitle(name)
+                        .setItems(new String[] {getString(R.string.agent_secret_change), getString(R.string.agent_delete)}, (d2, action) -> {
+                            if (action == 0) {
+                                secretDialog(getString(R.string.agent_secret_change_title, name), null, null,
+                                        true, com.termux.app.AgentSecrets.login(this, name), saved.get(name),
+                                        (unused, login, value, note) -> saveSecret(name, value, note, login), null);
+                            } else {
+                                com.termux.app.AgentSecrets.delete(this, name);
+                                showSecretsManager();
+                            }
+                        })
+                        .setNegativeButton(R.string.agent_settings_cancel, null)
+                        .show();
+            });
+        }
+        builder.show();
+    }
+
+    private void saveSecret(String name, String value, String note, String login) {
+        try {
+            com.termux.app.AgentSecrets.put(this, name, value, note, login);
+            Toast.makeText(this, getString(R.string.agent_secret_saved, name), Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            Toast.makeText(this, getString(R.string.agent_secret_save_failed, String.valueOf(e.getMessage())), Toast.LENGTH_LONG).show();
+        }
+        showSecretsManager();
+    }
+
+    /**
+     * Asks for a fingerprint (or face, or the screen lock) and runs {@code onConfirmed} when it is
+     * given. Nothing happens if the user backs out, so what asked stays on screen. A phone with no
+     * screen lock has nothing to ask with: it goes straight on.
+     */
+    private void confirmIdentity(String title, Runnable onConfirmed) {
+        android.app.KeyguardManager keyguard = (android.app.KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || keyguard == null || !keyguard.isDeviceSecure()) {
+            onConfirmed.run();
+            return;
+        }
+        android.hardware.biometrics.BiometricPrompt.Builder builder =
+                new android.hardware.biometrics.BiometricPrompt.Builder(this)
+                        .setTitle(title)
+                        .setDescription(getString(R.string.agent_secret_confirm_text));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            builder.setAllowedAuthenticators(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG
+                    | android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL);
+        } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+            builder.setDeviceCredentialAllowed(true);
+        } else {
+            builder.setNegativeButton(getString(R.string.agent_settings_cancel), getMainExecutor(), (d, w) -> {
+            });
+        }
+        builder.build().authenticate(new android.os.CancellationSignal(), getMainExecutor(),
+                new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                    @Override
+                    public void onAuthenticationSucceeded(android.hardware.biometrics.BiometricPrompt.AuthenticationResult result) {
+                        onConfirmed.run();
+                    }
+
+                    @Override
+                    public void onAuthenticationError(int code, CharSequence message) {
+                        boolean noSensor = code == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS
+                                || code == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT
+                                || code == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE;
+                        if (noSensor && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                            // Android 9 cannot fall back to the screen lock here, and there is no fingerprint.
+                            onConfirmed.run();
+                            return;
+                        }
+                        boolean backedOut = code == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED
+                                || code == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_CANCELED;
+                        if (!backedOut && !TextUtils.isEmpty(message)) {
+                            Toast.makeText(AgentActivity.this, message, Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+    }
+
     private void hidePermissionPanel() {
         mPendingPermission = null;
+        mPendingSecrets = java.util.Collections.emptyList();
         if (mPermissionPanel != null) {
             mPermissionPanel.setVisibility(View.GONE);
         }
@@ -3335,6 +3614,16 @@ public final class AgentActivity extends AppCompatActivity {
             String message = extractArg(args, "message");
             if (commandView != null && !TextUtils.isEmpty(summary)) {
                 commandView.setText(TextUtils.isEmpty(message) ? summary : summary + ": " + message);
+                commandView.setVisibility(View.VISIBLE);
+            }
+        } else if (com.termux.agent.core.tool.SecretsTool.NAME.equals(name)) {
+            // "asks for SITE_PASSWORD", or "saved names".
+            String secret = extractArg(args, "name");
+            String summary = "request".equals(extractArg(args, "action")) && !TextUtils.isEmpty(secret)
+                    ? getString(R.string.agent_secret_card_request, secret)
+                    : getString(R.string.agent_secret_card_list);
+            if (commandView != null) {
+                commandView.setText(summary);
                 commandView.setVisibility(View.VISIBLE);
             }
         } else if ("browser".equals(name)) {

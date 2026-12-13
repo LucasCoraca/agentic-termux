@@ -75,6 +75,16 @@ public final class AgentEngine {
         this.imageLoader = loader;
     }
 
+    private com.termux.agent.core.tool.SecretStore secrets;
+
+    /**
+     * The user's saved secrets. With it, {@code {{secret:NAME}}} in a tool's arguments is replaced
+     * by the value when the tool runs, and values are hidden in what tools return.
+     */
+    public void setSecrets(com.termux.agent.core.tool.SecretStore secrets) {
+        this.secrets = secrets;
+    }
+
     private com.termux.agent.core.tool.PdfPages pdfPages;
 
     /** How read draws PDF pages for models with image input; null if it can't. */
@@ -197,6 +207,7 @@ public final class AgentEngine {
                 llmClient, tools, commandRunner, permission, new Session());
         child.imageLoader = imageLoader;
         child.pdfPages = pdfPages;
+        child.secrets = secrets;
         child.agentId = "sub-" + SUB_AGENT_IDS.incrementAndGet();
         child.subAgentHooks = subAgentHooks;
         if (subAgentHooks != null) {
@@ -671,17 +682,33 @@ public final class AgentEngine {
         if (tool == null) {
             return "Error: unknown tool: " + call.name();
         }
+        final com.termux.agent.core.tool.SecretStore secrets = this.secrets;
         CommandOutputListener outputListener = new CommandOutputListener() {
             @Override
             public void onOutput(String delta) {
-                listener.onCommandOutput(call.id(), call.name(), delta);
+                listener.onCommandOutput(call.id(), call.name(), com.termux.agent.core.tool.Secrets.redact(delta, secrets));
             }
 
             @Override
             public void onError(String delta) {
-                listener.onCommandErrorOutput(call.id(), call.name(), delta);
+                listener.onCommandErrorOutput(call.id(), call.name(), com.termux.agent.core.tool.Secrets.redact(delta, secrets));
             }
         };
+        if (secrets != null && fillsSecrets(call.name())
+                && !com.termux.agent.core.tool.Secrets.used(call.arguments()).isEmpty()) {
+            try {
+                if ("shell".equals(call.name()) && args.has("command") && args.get("command").isJsonPrimitive()) {
+                    JsonObject filled = args.deepCopy();
+                    filled.addProperty("command", com.termux.agent.core.tool.Secrets.resolveShell(
+                            args.get("command").getAsString(), secrets));
+                    args = filled;
+                } else {
+                    args = com.termux.agent.core.tool.Secrets.resolve(args, secrets);
+                }
+            } catch (IllegalArgumentException e) {
+                return "Error: " + e.getMessage();
+            }
+        }
         try {
             ToolContext context = new ToolContext(config.workingDir(), config.extraDirs(), commandRunner, outputListener, cancelled::get)
                     .withImages(config.vision(), image -> {
@@ -693,12 +720,29 @@ public final class AgentEngine {
                     .withImageLoader(imageLoader)
                     .withPdfPages(pdfPages)
                     .withSubAgents(agentId == null ? subAgents() : null)
+                    .withSecrets(secrets)
                     .withCallId(call.id())
                     .withAgentId(agentId);
-            return tool.execute(args, context);
+            return hideSecrets(tool.execute(args, context), secrets);
         } catch (Exception e) {
-            return "Error: " + e.getClass().getSimpleName() + ": " + e.getMessage();
+            return hideSecrets("Error: " + e.getClass().getSimpleName() + ": " + e.getMessage(), secrets);
         }
+    }
+
+    static final String SECRET_HIDDEN_NOTE = "\n[A secret's value was in this result. It was used as given; it is"
+            + " shown to you as its {{secret:NAME}} placeholder because you are never shown the value.]";
+
+    /** A tool result without secret values; says so when one was there, so the model is not misled. */
+    private static String hideSecrets(String result, com.termux.agent.core.tool.SecretStore secrets) {
+        String hidden = com.termux.agent.core.tool.Secrets.redact(result, secrets);
+        return hidden == null || hidden.equals(result) ? hidden : hidden + SECRET_HIDDEN_NOTE;
+    }
+
+    /** Tools whose arguments go to another model keep the placeholder: that agent fills it in itself. */
+    private static boolean fillsSecrets(String tool) {
+        return !com.termux.agent.core.tool.AgentTool.NAME.equals(tool)
+                && !com.termux.agent.core.tool.SubAgentsTool.NAME.equals(tool)
+                && !com.termux.agent.core.tool.SecretsTool.NAME.equals(tool);
     }
 
     /** base, 2x, 4x, 8x, then 15x (2s → 2, 4, 8, 16, 30s); a longer Retry-After (max 2 min) wins. */

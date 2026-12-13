@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <item name="agent_pulse_tag" type="id" />
+    <item name="agent_secret_value" type="id" />
+    <item name="agent_secret_login" type="id" />
     <item name="agent_shimmer_tag" type="id" />
     <item name="agent_motion_size_tag" type="id" />
     <item name="agent_motion_shown_tag" type="id" />

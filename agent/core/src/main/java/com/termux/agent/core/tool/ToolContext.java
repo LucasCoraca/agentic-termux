@@ -18,6 +18,7 @@ public final class ToolContext {
     private PdfPages pdfPages;
     private com.termux.agent.core.SubAgents subAgents;
     private String agentId;
+    private SecretStore secrets;
     private String callId;
     private static final long MAX_RAW_IMAGE = 8L * 1024 * 1024;
 
@@ -85,6 +86,17 @@ public final class ToolContext {
     /** Null when sub-agents can't be started (inside a sub-agent, or in tests). */
     public com.termux.agent.core.SubAgents subAgents() {
         return subAgents;
+    }
+
+    /** The user's saved secrets, for the secrets tool. */
+    public ToolContext withSecrets(SecretStore secrets) {
+        this.secrets = secrets;
+        return this;
+    }
+
+    /** Null when no secrets are kept here. */
+    public SecretStore secrets() {
+        return secrets;
     }
 
     /** The id of the tool call being executed. */
