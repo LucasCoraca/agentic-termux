@@ -183,6 +183,9 @@ public final class AgentActivity extends AppCompatActivity {
     private static final int WIDE_MIN_HEIGHT_DP = 480;
     /** Transcript and composer never get wider than this, for readable line lengths. */
     private static final int MAX_CONTENT_WIDTH_DP = 760;
+    /** The side pane is about a third of the window, within these. */
+    private static final int SIDE_PANE_MIN_WIDTH_DP = 232;
+    private static final int SIDE_PANE_MAX_WIDTH_DP = 300;
     private View mDrawerPanel;
     private FrameLayout mSidePane;
     private View mSideDivider;
@@ -665,8 +668,8 @@ public final class AgentActivity extends AppCompatActivity {
     }
 
     /**
-     * Phone: conversations in a modal drawer. Unfolded/tablet: a permanent side pane, aligned to
-     * the hinge in book posture so the list and the chat each get one half. The transcript and
+     * Phone: conversations in a modal drawer. Unfolded/tablet: a permanent side pane of about a
+     * third of the window; only a device with a gap between two screens gives it a whole half. The transcript and
      * composer are centred with a maximum width so lines stay readable on wide screens.
      */
     private void applyAdaptiveLayout() {
@@ -694,11 +697,14 @@ public final class AgentActivity extends AppCompatActivity {
 
         int paneWidth;
         int dividerWidth;
-        if (hinge != null) {
+        if (hinge != null && hinge.width() > 0) {
+            // Two screens with a gap between them: nothing can sit across it.
             paneWidth = hinge.left;
-            dividerWidth = Math.max(1, hinge.width());
+            dividerWidth = hinge.width();
         } else {
-            paneWidth = dp(config.screenWidthDp >= 840 ? 320 : 280);
+            // One screen, folding or not: the list takes about a third, never half.
+            paneWidth = Math.max(dp(SIDE_PANE_MIN_WIDTH_DP),
+                    Math.min(dp(SIDE_PANE_MAX_WIDTH_DP), Math.round(windowWidth * 0.3f)));
             dividerWidth = Math.max(1, dp(1) / 2);
         }
 
@@ -773,7 +779,7 @@ public final class AgentActivity extends AppCompatActivity {
             mSideDivider.setVisibility(View.VISIBLE);
             mDrawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED);
         } else {
-            DrawerLayout.LayoutParams lp = new DrawerLayout.LayoutParams(dp(300), DrawerLayout.LayoutParams.MATCH_PARENT);
+            DrawerLayout.LayoutParams lp = new DrawerLayout.LayoutParams(dp(280), DrawerLayout.LayoutParams.MATCH_PARENT);
             lp.gravity = GravityCompat.START;
             mDrawerLayout.addView(mDrawerPanel, lp);
             mSidePane.setVisibility(View.GONE);
@@ -1199,7 +1205,6 @@ public final class AgentActivity extends AppCompatActivity {
         if (mTts.isSpeaking()) {
             menu.getMenu().add(0, 8, 4, R.string.agent_menu_stop_speaking);
         }
-        menu.getMenu().add(0, 13, 4, R.string.agent_secrets_title);
         menu.getMenu().add(0, 12, 4, R.string.agent_plugins_title);
         menu.getMenu().add(0, 5, 4, R.string.agent_settings);
         menu.getMenu().add(0, 6, 5, R.string.agent_menu_terminal);
@@ -1219,9 +1224,6 @@ public final class AgentActivity extends AppCompatActivity {
                     return true;
                 case 12:
                     startActivity(new android.content.Intent(this, AgentPluginsActivity.class));
-                    return true;
-                case 13:
-                    showSecretsManager();
                     return true;
                 case 5:
                     showSettingsDialog();
@@ -1902,18 +1904,20 @@ public final class AgentActivity extends AppCompatActivity {
         }
         dismissSecretDialog();
         final boolean[] answered = {false};
-        mSecretDialog = secretDialog(
+        mSecretDialog = AgentSecretsActivity.form(this,
                 getString(R.string.agent_secret_request_title, name),
                 TextUtils.isEmpty(reason) ? getString(R.string.agent_secret_request_hint)
                         : getString(R.string.agent_secret_request_reason, reason) + "\n\n" + getString(R.string.agent_secret_request_hint),
-                null, withLogin, com.termux.app.AgentSecrets.login(this, name), null,
-                (unused, login, value, note) -> {
-                    answered[0] = true;
-                    callback.save(login, value);
-                },
+                false, false, withLogin, com.termux.app.AgentSecrets.login(this, name), null, false,
+                getString(R.string.agent_secret_decline),
                 () -> {
                     answered[0] = true;
                     callback.cancel();
+                },
+                null,
+                (unused, login, value, note) -> {
+                    answered[0] = true;
+                    callback.save(login, value);
                 });
         mSecretDialog.setCanceledOnTouchOutside(false);
         mSecretDialog.setOnCancelListener(d -> {
@@ -1931,151 +1935,6 @@ public final class AgentActivity extends AppCompatActivity {
             mSecretDialog.dismiss();
             mSecretDialog = null;
         }
-    }
-
-    private interface SecretEntered {
-        /** {@code name} is null unless a name was asked for; {@code login} is empty when not given. */
-        void entered(String name, String login, String value, String note);
-    }
-
-    /**
-     * A dialog with a masked field for a secret's value and, when {@code nameHint} is set, a field
-     * for its name; with {@code withLogin} also one for the account's login name, which is not
-     * masked. Save is only possible with a value (and a name).
-     */
-    private AlertDialog secretDialog(String title, String message, String nameHint, boolean withLogin, String login,
-                                     String note, SecretEntered onSave, Runnable onDecline) {
-        int pad = (int) (20 * getResources().getDisplayMetrics().density);
-        android.widget.LinearLayout box = new android.widget.LinearLayout(this);
-        box.setOrientation(android.widget.LinearLayout.VERTICAL);
-        box.setPadding(pad, pad / 2, pad, 0);
-        final EditText nameInput = nameHint == null ? null : new EditText(this);
-        if (nameInput != null) {
-            nameInput.setHint(nameHint);
-            nameInput.setSingleLine(true);
-            nameInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
-                    | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-            box.addView(nameInput);
-        }
-        // The user's own entries say what they are for; the agent's requests come with that already.
-        final EditText noteInput = onDecline == null ? new EditText(this) : null;
-        if (noteInput != null) {
-            noteInput.setHint(R.string.agent_secret_note_hint);
-            noteInput.setSingleLine(true);
-            noteInput.setText(note == null ? "" : note);
-            box.addView(noteInput);
-        }
-        final EditText loginInput = withLogin ? new EditText(this) : null;
-        if (loginInput != null) {
-            loginInput.setId(R.id.agent_secret_login);
-            loginInput.setHint(nameHint == null ? R.string.agent_secret_login_hint : R.string.agent_secret_login_optional_hint);
-            loginInput.setSingleLine(true);
-            loginInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
-            loginInput.setText(login == null ? "" : login);
-            box.addView(loginInput);
-        }
-        final EditText valueInput = new EditText(this);
-        valueInput.setId(R.id.agent_secret_value);
-        valueInput.setHint(R.string.agent_secret_value_hint);
-        valueInput.setSingleLine(true);
-        valueInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        // Passwords are not offered to autofill or learned by the keyboard.
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-            valueInput.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        }
-        box.addView(valueInput);
-        android.widget.CheckBox show = new android.widget.CheckBox(this);
-        show.setText(R.string.agent_secret_show);
-        show.setOnCheckedChangeListener((button, checked) -> {
-            int at = valueInput.getSelectionEnd();
-            valueInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | (checked
-                    ? android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-                    : android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD));
-            valueInput.setSelection(Math.max(0, at));
-        });
-        box.addView(show);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(title)
-                .setMessage(message)
-                .setView(box)
-                .setPositiveButton(R.string.agent_secret_save, null)
-                .setNegativeButton(onDecline == null ? R.string.agent_settings_cancel : R.string.agent_secret_decline,
-                        (d, w) -> {
-                            if (onDecline != null) {
-                                onDecline.run();
-                            }
-                        })
-                .create();
-        // The window is kept out of screenshots and the recent apps picture.
-        if (dialog.getWindow() != null) {
-            dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
-        }
-        dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String name = nameInput == null ? null : com.termux.agent.core.tool.Secrets.normalize(nameInput.getText().toString());
-            String value = valueInput.getText().toString();
-            if (value.isEmpty() || (nameInput != null && name == null)) {
-                Toast.makeText(this, nameInput != null && name == null
-                        ? R.string.agent_secret_need_name : R.string.agent_secret_need_value, Toast.LENGTH_SHORT).show();
-                return;
-            }
-            valueInput.setText("");
-            dialog.dismiss();
-            onSave.entered(name, loginInput == null ? "" : loginInput.getText().toString().trim(), value,
-                    noteInput == null ? null : noteInput.getText().toString().trim());
-        });
-        return dialog;
-    }
-
-    /** The saved secrets: add one, change a value, or delete one. Values are never shown. */
-    private void showSecretsManager() {
-        final java.util.Map<String, String> saved = com.termux.app.AgentSecrets.list(this);
-        final String[] names = saved.keySet().toArray(new String[0]);
-        String[] rows = new String[names.length];
-        for (int i = 0; i < names.length; i++) {
-            String note = saved.get(names[i]);
-            String login = com.termux.app.AgentSecrets.login(this, names[i]);
-            rows[i] = names[i] + (TextUtils.isEmpty(login) ? "" : " · " + login) + (TextUtils.isEmpty(note) ? "" : "\n" + note);
-        }
-        AlertDialog.Builder builder = new AlertDialog.Builder(this)
-                .setTitle(R.string.agent_secrets_title)
-                .setPositiveButton(R.string.agent_secret_add, (d, w) -> secretDialog(
-                        getString(R.string.agent_secret_add), getString(R.string.agent_secret_add_hint),
-                        getString(R.string.agent_secret_name_hint), true, null, null,
-                        (name, login, value, note) -> saveSecret(name, value, note, login), null))
-                .setNegativeButton(R.string.agent_secrets_close, null);
-        if (names.length == 0) {
-            builder.setMessage(R.string.agent_secrets_empty);
-        } else {
-            builder.setItems(rows, (d, which) -> {
-                final String name = names[which];
-                new AlertDialog.Builder(this)
-                        .setTitle(name)
-                        .setItems(new String[] {getString(R.string.agent_secret_change), getString(R.string.agent_delete)}, (d2, action) -> {
-                            if (action == 0) {
-                                secretDialog(getString(R.string.agent_secret_change_title, name), null, null,
-                                        true, com.termux.app.AgentSecrets.login(this, name), saved.get(name),
-                                        (unused, login, value, note) -> saveSecret(name, value, note, login), null);
-                            } else {
-                                com.termux.app.AgentSecrets.delete(this, name);
-                                showSecretsManager();
-                            }
-                        })
-                        .setNegativeButton(R.string.agent_settings_cancel, null)
-                        .show();
-            });
-        }
-        builder.show();
-    }
-
-    private void saveSecret(String name, String value, String note, String login) {
-        try {
-            com.termux.app.AgentSecrets.put(this, name, value, note, login);
-            Toast.makeText(this, getString(R.string.agent_secret_saved, name), Toast.LENGTH_SHORT).show();
-        } catch (Exception e) {
-            Toast.makeText(this, getString(R.string.agent_secret_save_failed, String.valueOf(e.getMessage())), Toast.LENGTH_LONG).show();
-        }
-        showSecretsManager();
     }
 
     /**

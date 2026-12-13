@@ -144,6 +144,13 @@
             android:theme="@style/Theme.Agent" />
 
         <activity
+            android:name=".app.activities.AgentSecretsActivity"
+            android:exported="false"
+            android:label="@string/agent_secrets_title"
+            android:parentActivityName=".app.activities.AgentSettingsActivity"
+            android:theme="@style/Theme.Agent" />
+
+        <activity
             android:name=".app.activities.SettingsActivity"
             android:exported="true"
             android:label="@string/title_activity_termux_settings"

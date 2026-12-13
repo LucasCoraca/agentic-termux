@@ -107,6 +107,22 @@ public final class AgentSecrets {
         prefs(context).edit().putString(name, json.toString()).apply();
     }
 
+    /** Changes what a secret is for and its login name; the value stays as it is. */
+    public static void putDetails(Context context, String name, String note, String login) {
+        String stored = prefs(context).getString(name, null);
+        if (stored == null) {
+            return;
+        }
+        try {
+            JSONObject json = new JSONObject(stored);
+            json.put("note", note == null ? "" : note.trim());
+            json.put("login", login == null ? "" : login.trim());
+            prefs(context).edit().putString(name, json.toString()).apply();
+        } catch (org.json.JSONException e) {
+            // Not one of ours.
+        }
+    }
+
     public static void delete(Context context, String name) {
         prefs(context).edit().remove(name).apply();
     }

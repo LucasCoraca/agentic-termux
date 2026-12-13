@@ -420,7 +420,7 @@
     <!-- Conversations drawer. -->
     <LinearLayout
         android:id="@+id/agent_drawer"
-        android:layout_width="300dp"
+        android:layout_width="280dp"
         android:layout_height="match_parent"
         android:layout_gravity="start"
         android:background="@color/agent_canvas_weak"
@@ -438,6 +438,36 @@
             android:text="@string/agent_conversations_title"
             android:textColor="@color/agent_text"
             android:textSize="24sp" />
+
+        <LinearLayout
+            android:id="@+id/agent_drawer_new"
+            android:layout_width="match_parent"
+            android:layout_height="46dp"
+            android:layout_marginStart="16dp"
+            android:layout_marginEnd="16dp"
+            android:layout_marginBottom="10dp"
+            android:background="@drawable/agent_bg_drawer_new"
+            android:clickable="true"
+            android:elevation="1.5dp"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_oc_new" />
+
+            <TextView
+                android:id="@+id/agent_drawer_new_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:text="@string/agent_new_conversation"
+                android:textColor="@color/agent_text"
+                android:textSize="14sp" />
+        </LinearLayout>
 
         <EditText
             android:id="@+id/agent_drawer_search"
@@ -485,32 +515,5 @@
             android:paddingEnd="10dp"
             android:scrollbars="none" />
 
-        <LinearLayout
-            android:id="@+id/agent_drawer_new"
-            android:layout_width="match_parent"
-            android:layout_height="50dp"
-            android:layout_margin="12dp"
-            android:background="@drawable/agent_bg_drawer_new"
-            android:clickable="true"
-            android:elevation="1.5dp"
-            android:focusable="true"
-            android:gravity="center"
-            android:orientation="horizontal">
-
-            <ImageView
-                android:layout_width="18dp"
-                android:layout_height="18dp"
-                android:importantForAccessibility="no"
-                android:src="@drawable/ic_oc_new" />
-
-            <TextView
-                android:id="@+id/agent_drawer_new_label"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:text="@string/agent_new_conversation"
-                android:textColor="@color/agent_text"
-                android:textSize="14sp" />
-        </LinearLayout>
     </LinearLayout>
 </androidx.drawerlayout.widget.DrawerLayout>

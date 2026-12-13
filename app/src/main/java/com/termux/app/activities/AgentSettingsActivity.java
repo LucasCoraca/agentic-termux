@@ -84,6 +84,7 @@ public final class AgentSettingsActivity extends AppCompatActivity {
     private TextView mVoiceLanguageValue;
     private TextView mMcpValue;
     private TextView mPluginsValue;
+    private TextView mSecretsValue;
     private TextView mSkillsValue;
     private AgentExtensions mExtensions;
     private TextView mVoiceSpeedValue;
@@ -131,6 +132,11 @@ public final class AgentSettingsActivity extends AppCompatActivity {
         mSystemPromptValue = row(behavior, getString(R.string.agent_settings_system_prompt), "", true, v -> editSystemPrompt());
         mSystemPromptValue.setMaxLines(2);
 
+        LinearLayout secrets = section(content, R.string.agent_secrets_title);
+        mSecretsValue = row(secrets, getString(R.string.agent_settings_secrets), "", true,
+                v -> startActivity(new android.content.Intent(this, AgentSecretsActivity.class)));
+        mSecretsValue.setMaxLines(2);
+
         mTts = AgentTts.get(this);
         LinearLayout voice = section(content, R.string.agent_settings_section_voice);
         mVoiceModelValue = row(voice, getString(R.string.agent_settings_voice_model), "", true, v -> pickVoiceModel());
@@ -169,6 +175,9 @@ public final class AgentSettingsActivity extends AppCompatActivity {
         mStt.addListener(mSttListener);
         refreshDictation();
         refreshExtensions(true);
+        java.util.Set<String> secretNames = com.termux.app.AgentSecrets.list(this).keySet();
+        mSecretsValue.setText(secretNames.isEmpty() ? getString(R.string.agent_settings_secrets_none)
+                : TextUtils.join(", ", secretNames));
     }
 
     @Override
