@@ -828,7 +828,8 @@ public final class AgentService extends Service {
                         .append(" and nothing else. ")
                         .append(run.routineAllTools
                                 ? "Saved passwords are not available in a scheduled run."
-                                : "You can read files, load skills, look at earlier conversations and use the browser."
+                                : "You can read files, load skills, look at earlier conversations, read the calendar"
+                                + " and the phone's notifications, and use the browser."
                                 + " Tools that change things (shell, write and others) and saved passwords are refused"
                                 + " here: do not retry them, finish with what you have and say what you could not do.");
             }
@@ -1194,7 +1195,11 @@ public final class AgentService extends Service {
         registry.add(new com.termux.agent.core.tool.SubAgentsTool());
         boolean routine = run.routineId != null;
         registry.add(new AgentConversationsTool(this, run.id));
+        registry.add(new AgentCalendarTool(this));
+        registry.add(new AgentNotificationsTool(this));
         if (!routine) {
+            // Opens the clock app, which Android only lets an app on screen do.
+            registry.add(new AgentAlarmTool(this));
             // A scheduled run reads its memory but changes nothing that outlasts it.
             registry.add(new com.termux.agent.core.tool.SecretsTool());
             if (AgentAssistant.memoryEnabled(this)) {
@@ -1315,6 +1320,8 @@ public final class AgentService extends Service {
                 return PermissionDecision.deny("saved passwords cannot be used in a scheduled run");
             }
             if (run.routineAllTools || ROUTINE_READ_TOOLS.contains(call.name())
+                    || AgentNotificationsTool.NAME.equals(call.name())
+                    || (AgentCalendarTool.NAME.equals(call.name()) && AgentCalendarTool.readOnly(args))
                     || AgentExtensions.get(this).plugins().autoApproved(call.name())) {
                 return PermissionDecision.allow();
             }

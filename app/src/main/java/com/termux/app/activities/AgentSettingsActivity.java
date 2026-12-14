@@ -85,6 +85,8 @@ public final class AgentSettingsActivity extends AppCompatActivity {
     private TextView mMcpValue;
     private TextView mPluginsValue;
     private TextView mSecretsValue;
+    private TextView mCalendarValue;
+    private TextView mNotificationAccessValue;
     private TextView mMemoryValue;
     private TextView mRoutinesValue;
     private TextView mSkillsValue;
@@ -144,6 +146,24 @@ public final class AgentSettingsActivity extends AppCompatActivity {
                 v -> startActivity(new android.content.Intent(this, AgentRoutinesActivity.class)));
         mRoutinesValue.setMaxLines(2);
 
+        LinearLayout phone = section(content, R.string.agent_settings_section_phone);
+        mCalendarValue = row(phone, getString(R.string.agent_settings_calendar), "", true, v -> {
+            if (com.termux.app.AgentPhone.granted(this, android.Manifest.permission.READ_CALENDAR,
+                    android.Manifest.permission.WRITE_CALENDAR)) {
+                openAppDetails();
+            } else {
+                androidx.core.app.ActivityCompat.requestPermissions(this, new String[] {
+                        android.Manifest.permission.READ_CALENDAR, android.Manifest.permission.WRITE_CALENDAR}, 1);
+            }
+        });
+        mNotificationAccessValue = row(phone, getString(R.string.agent_settings_notifications), "", true, v -> {
+            try {
+                startActivity(new android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+            } catch (RuntimeException e) {
+                openAppDetails();
+            }
+        });
+
         LinearLayout secrets = section(content, R.string.agent_secrets_title);
         mSecretsValue = row(secrets, getString(R.string.agent_settings_secrets), "", true,
                 v -> startActivity(new android.content.Intent(this, AgentSecretsActivity.class)));
@@ -198,6 +218,7 @@ public final class AgentSettingsActivity extends AppCompatActivity {
         }
         mRoutinesValue.setText(routineNames.isEmpty() ? getString(R.string.agent_settings_routines_none)
                 : TextUtils.join(", ", routineNames));
+        refreshPhoneAccess();
         java.util.Set<String> secretNames = com.termux.app.AgentSecrets.list(this).keySet();
         mSecretsValue.setText(secretNames.isEmpty() ? getString(R.string.agent_settings_secrets_none)
                 : TextUtils.join(", ", secretNames));
@@ -1176,6 +1197,25 @@ public final class AgentSettingsActivity extends AppCompatActivity {
                 })
                 .setNegativeButton(R.string.agent_settings_cancel, null)
                 .show();
+    }
+
+    private void refreshPhoneAccess() {
+        boolean calendar = com.termux.app.AgentPhone.granted(this, android.Manifest.permission.READ_CALENDAR,
+                android.Manifest.permission.WRITE_CALENDAR);
+        mCalendarValue.setText(calendar ? R.string.agent_settings_calendar_on : R.string.agent_settings_calendar_off);
+        mNotificationAccessValue.setText(com.termux.app.AgentNotificationListener.enabled(this)
+                ? R.string.agent_settings_notifications_on : R.string.agent_settings_notifications_off);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        refreshPhoneAccess();
+    }
+
+    private void openAppDetails() {
+        startActivity(new android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                android.net.Uri.parse("package:" + getPackageName())));
     }
 
     private void confirm(String message, Runnable action) {

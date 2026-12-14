@@ -23,8 +23,9 @@ public final class RoutinesTool implements Tool {
             + " just what to remind them of. The run's final message reaches the user as a notification by itself:"
             + " never tell a run to send a notification or a message. If a"
             + " run can find nothing worth telling, say in the prompt to answer exactly " + Routine.STATUS_SILENT_REPLY
-            + ", which sends no notification. A run has your memory and skills and can read files and use the"
-            + " browser, but cannot run shell commands, write files or use saved passwords unless the user allows"
+            + ", which sends no notification. A run has your memory and skills and can read files, read the"
+            + " calendar and the phone's notifications and use the browser, but cannot run shell commands, write"
+            + " files, add calendar events, set alarms or use saved passwords unless the user allows"
             + " every tool for that routine in Settings → Routines, so do not plan routines around those. Creating"
             + " or changing a routine is shown to the user first.";
 

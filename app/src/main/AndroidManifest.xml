@@ -39,6 +39,8 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
 
     <application
         android:name=".app.TermuxApplication"
@@ -258,6 +260,16 @@
         <receiver
             android:name=".app.TermuxOpenReceiver"
             android:exported="false" />
+
+        <service
+            android:name=".app.AgentNotificationListener"
+            android:exported="true"
+            android:label="@string/agent_notification_access_label"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
         <receiver
             android:name=".app.AgentAssistant$Receiver"

@@ -233,6 +233,14 @@
     <string name="agent_routine_about">Routine</string>
     <string name="agent_routine_failed_title">%1$s failed</string>
     <string name="agent_routine_paused_title">%1$s failed three times and is paused</string>
+    <string name="agent_settings_section_phone">Phone access</string>
+    <string name="agent_settings_calendar">Calendar</string>
+    <string name="agent_settings_calendar_on">Allowed: the agent can read your calendar and add events</string>
+    <string name="agent_settings_calendar_off">Not allowed. Tap to let the agent read your calendar and add events.</string>
+    <string name="agent_settings_notifications">Notifications from other apps</string>
+    <string name="agent_settings_notifications_on">Allowed: the agent can read what other apps notify you of</string>
+    <string name="agent_settings_notifications_off">Not allowed. Tap, then turn on Agentic Termux, to let the agent read what other apps notify you of.</string>
+    <string name="agent_notification_access_label">Agentic Termux agent</string>
     <string name="agent_secrets_title">Secrets</string>
     <string name="agent_settings_secrets">Passwords and keys</string>
     <string name="agent_settings_secrets_none">None saved. The agent asks when it needs one.</string>

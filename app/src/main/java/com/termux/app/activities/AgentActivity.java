@@ -286,6 +286,18 @@ public final class AgentActivity extends AppCompatActivity {
     }
 
     /** Says what happened in a conversation that is not on screen. */
+    private static final int REQUEST_PHONE_ACCESS = 0x5A11;
+    private Runnable mPhoneAccessDone;
+    /** A phone tool needs an Android permission: ask while the user is here to answer. */
+    private final com.termux.app.AgentPhone.Asker mPhoneAsker = (permissions, done) -> mMainHandler.post(() -> {
+        if (isFinishing() || isDestroyed() || mPhoneAccessDone != null) {
+            done.run();
+            return;
+        }
+        mPhoneAccessDone = done;
+        androidx.core.app.ActivityCompat.requestPermissions(this, permissions, REQUEST_PHONE_ACCESS);
+    });
+
     /** Conversations made or removed while this screen is open, by a routine's run. */
     private final AgentConversations.Owner mConversationOwner = new AgentConversations.Owner() {
         @Override
@@ -822,6 +834,7 @@ public final class AgentActivity extends AppCompatActivity {
 
     @Override
     protected void onPause() {
+        com.termux.app.AgentPhone.clearAsker(mPhoneAsker);
         super.onPause();
         saveConversation();
     }
@@ -913,6 +926,7 @@ public final class AgentActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        com.termux.app.AgentPhone.setAsker(mPhoneAsker);
         // Settings may have changed the server, model or context window.
         detectContextWindowAsync();
         refreshAttachStrip();
@@ -3520,10 +3534,14 @@ public final class AgentActivity extends AppCompatActivity {
         } else if (com.termux.agent.core.memory.MemoryTool.NAME.equals(name)
                 || com.termux.agent.core.routine.RoutinesTool.NAME.equals(name)
                 || com.termux.agent.core.skill.SkillManageTool.NAME.equals(name)
-                || com.termux.app.AgentConversationsTool.NAME.equals(name)) {
+                || com.termux.app.AgentConversationsTool.NAME.equals(name)
+                || com.termux.app.AgentCalendarTool.NAME.equals(name)
+                || com.termux.app.AgentNotificationsTool.NAME.equals(name)
+                || com.termux.app.AgentAlarmTool.NAME.equals(name)) {
             // "add: Prefers short answers", "create Morning briefing · daily at 7am", "search insurance"…
             String action = extractArg(args, "action");
-            String what = firstNonEmpty(extractArg(args, "name"), extractArg(args, "content"), extractArg(args, "query"),
+            String what = firstNonEmpty(extractArg(args, "name"), extractArg(args, "title"), extractArg(args, "label"),
+                    extractArg(args, "content"), extractArg(args, "query"), extractArg(args, "app"), extractArg(args, "start"), extractArg(args, "from"),
                     extractArg(args, "old_text"), extractArg(args, "id"));
             String schedule = extractArg(args, "schedule");
             String summary = action + (TextUtils.isEmpty(what) ? "" : ": " + what.replace('\n', ' '))
@@ -4227,6 +4245,13 @@ public final class AgentActivity extends AppCompatActivity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_PHONE_ACCESS) {
+            Runnable done = mPhoneAccessDone;
+            mPhoneAccessDone = null;
+            if (done != null) {
+                done.run();
+            }
+        }
         if (requestCode == REQUEST_MICROPHONE) {
             if (grantResults.length > 0 && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 toggleDictation();
