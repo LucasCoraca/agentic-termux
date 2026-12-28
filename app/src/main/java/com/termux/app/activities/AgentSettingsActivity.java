@@ -137,10 +137,6 @@ public final class AgentSettingsActivity extends AppCompatActivity {
         mSystemPromptValue.setMaxLines(2);
 
         LinearLayout assistant = section(content, R.string.agent_settings_section_assistant);
-        LinearLayout engine = section(content, R.string.agent_settings_section_engine);
-        switchRow(engine, getString(R.string.agent_settings_claude_code),
-                getString(R.string.agent_settings_claude_code_desc), com.termux.app.AgentPrefs.ENGINE_CLAUDE_CODE, false);
-
         switchRow(assistant, getString(R.string.agent_settings_memory),
                 getString(R.string.agent_settings_memory_desc), com.termux.app.AgentAssistant.PREF_MEMORY, true);
         mMemoryValue = row(assistant, getString(R.string.agent_memory_title), "", true,
@@ -410,7 +406,8 @@ public final class AgentSettingsActivity extends AppCompatActivity {
     private void addProvider() {
         String[] labels = new String[AgentProviders.PRESETS.length + 1];
         for (int i = 0; i < AgentProviders.PRESETS.length; i++) {
-            labels[i] = AgentProviders.PRESETS[i][0] + "\n" + AgentProviders.PRESETS[i][1];
+            labels[i] = AgentProviders.PRESETS[i][0] + "\n" + (AgentProviders.isClaudeCode(AgentProviders.PRESETS[i][1])
+                    ? getString(R.string.agent_claude_code_preset) : AgentProviders.PRESETS[i][1]);
         }
         labels[labels.length - 1] = "Other OpenAI-compatible server…";
         new AlertDialog.Builder(this)
@@ -420,6 +417,18 @@ public final class AgentSettingsActivity extends AppCompatActivity {
                     if (which < AgentProviders.PRESETS.length) {
                         p.name = AgentProviders.PRESETS[which][0];
                         p.baseUrl = AgentProviders.PRESETS[which][1];
+                    }
+                    if (AgentProviders.isClaudeCode(p.baseUrl)) {
+                        // Nothing to fill in: no address, no key. It signs in by itself on first use.
+                        p.apiKey = "";
+                        AgentProviders.save(this, p);
+                        refresh();
+                        new AlertDialog.Builder(this)
+                                .setTitle(AgentProviders.CLAUDE_CODE_NAME)
+                                .setMessage(R.string.agent_claude_code_about)
+                                .setPositiveButton(android.R.string.ok, (d2, w2) -> pickModel())
+                                .show();
+                        return;
                     }
                     providerForm(null, p);
                 })
@@ -451,7 +460,7 @@ public final class AgentSettingsActivity extends AppCompatActivity {
                 .create();
         dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String u = url.getText().toString().trim();
-            if (!u.matches("(?i)https?://.+")) {
+            if (!u.matches("(?i)(https?|claude-code)://.+")) {
                 url.setError("Enter an http:// or https:// URL");
                 return;
             }

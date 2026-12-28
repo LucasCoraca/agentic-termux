@@ -875,6 +875,15 @@ public final class AgentService extends Service {
             }
         }
         run.skills = skills;
+        if (AgentProviders.isClaudeCode(config.baseUrl())) {
+            if (compactOnly) {
+                run.log.onError("Error: Claude Code looks after its own context; there is nothing to compact here.");
+                completeRun(run, getString(R.string.agent_status_stopped), true);
+            } else {
+                runClaudeCode(run, shownPrompt, prompt, config);
+            }
+            return;
+        }
         if (config.contextWindow() <= 0) {
             // Unknown window (no override, nothing cached yet): ask the server once.
             int detected = AgentContextWindows.detect(this, config.baseUrl(), config.apiKey(), config.model());
@@ -901,10 +910,6 @@ public final class AgentService extends Service {
                     android.util.Log.w("AgentService", "image not attached: " + path, e);
                 }
             }
-        }
-        if (run.routineId == null && !compactOnly && AgentPrefs.get(this).getBoolean(AgentPrefs.ENGINE_CLAUDE_CODE, false)) {
-            runClaudeCode(run, shownPrompt, config);
-            return;
         }
         AgentEngine engine;
         try {
@@ -1121,7 +1126,7 @@ public final class AgentService extends Service {
      * A turn run by Claude Code, as the user installed it in Termux and signed in to it, instead
      * of the built-in engine. It brings its own tools; the app's own are not offered to it yet.
      */
-    private void runClaudeCode(final Run run, String prompt, AgentConfig config) {
+    private void runClaudeCode(final Run run, String shownPrompt, String prompt, AgentConfig config) {
         final com.termux.agent.core.claudecode.ClaudeCodeEngine claude =
                 new com.termux.agent.core.claudecode.ClaudeCodeEngine(termuxShellPath(), shellEnv(), config.workingDir());
         run.claudeCode = claude;
@@ -1130,7 +1135,7 @@ public final class AgentService extends Service {
         }
         SharedPreferences sessions = getSharedPreferences("agent_claude_code", MODE_PRIVATE);
         try {
-            run.log.onUserMessage(prompt);
+            run.log.onUserMessage(shownPrompt);
             String waiting = prepareClaudeCode(run);
             if (waiting != null) {
                 run.log.onAssistantTextDelta(waiting);
@@ -1176,10 +1181,22 @@ public final class AgentService extends Service {
                     run.log.onComplete(finalContent);
                 }
             };
-            com.termux.agent.core.claudecode.ClaudeCodeEngine.Result result = claude.run(prompt,
-                    sessions.getString(run.id, null), MODE_FREE.equals(mPermissionModes.get(run.id)),
-                    "You are running inside Agentic Termux on the user's Android phone; the shell is Termux.",
-                    AgentPrefs.get(this).getString(AgentPrefs.CLAUDE_CODE_MODEL, ""), listener);
+            boolean free = run.routineId != null ? run.routineAllTools : MODE_FREE.equals(mPermissionModes.get(run.id));
+            String system = "You are running inside Agentic Termux on the user's Android phone; the shell is Termux.";
+            String model = "default".equals(config.model()) ? "" : config.model();
+            String session = sessions.getString(run.id, null);
+            com.termux.agent.core.claudecode.ClaudeCodeEngine.Result result;
+            try {
+                result = claude.run(prompt, session, free, system, model, listener);
+            } catch (java.io.IOException e) {
+                if (session == null || claude.isCancelled() || e.getMessage() == null
+                        || !e.getMessage().contains("No conversation found")) {
+                    throw e;
+                }
+                // Claude Code no longer has that session (reinstalled, cleaned up): start a new one.
+                sessions.edit().remove(run.id).apply();
+                result = claude.run(prompt, null, free, system, model, listener);
+            }
             if (result.sessionId != null) {
                 sessions.edit().putString(run.id, result.sessionId).apply();
             }

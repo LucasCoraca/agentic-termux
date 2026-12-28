@@ -52,8 +52,22 @@ public final class AgentProviders {
         }
     }
 
-    /** Known OpenAI-compatible endpoints offered when adding a provider. */
+    /**
+     * Not a server: turns are run by Claude Code in Termux, signed in with the user's own Claude
+     * account. The app installs it and opens its sign-in the first time.
+     */
+    public static final String CLAUDE_CODE_URL = "claude-code://termux";
+    public static final String CLAUDE_CODE_NAME = "Claude Code";
+    /** What Claude Code's --model takes; "default" leaves the choice to it. */
+    private static final String[] CLAUDE_CODE_MODELS = {"default", "opus", "sonnet", "haiku"};
+
+    public static boolean isClaudeCode(String baseUrl) {
+        return baseUrl != null && baseUrl.startsWith("claude-code://");
+    }
+
+    /** Known endpoints offered when adding a provider: Claude Code, then OpenAI-compatible servers. */
     public static final String[][] PRESETS = {
+            {CLAUDE_CODE_NAME, CLAUDE_CODE_URL},
             {"OpenCode Zen", "https://opencode.ai/zen/v1"},
             {"OpenCode Go", "https://opencode.ai/zen/go/v1"},
             {"OpenRouter", "https://openrouter.ai/api/v1"},
@@ -308,6 +322,11 @@ public final class AgentProviders {
 
     /** Fetches a provider's model list (blocking); sorted, cached when non-empty. */
     public static List<String> fetchModels(Context c, Provider p) {
+        if (isClaudeCode(p.baseUrl)) {
+            List<String> fixed = new ArrayList<>(java.util.Arrays.asList(CLAUDE_CODE_MODELS));
+            cacheModels(c, p.id, fixed);
+            return fixed;
+        }
         List<String> models = new ArrayList<>(AgentContextWindows.listModels(p.baseUrl, p.apiKey));
         Collections.sort(models, String.CASE_INSENSITIVE_ORDER);
         if (!models.isEmpty()) {
