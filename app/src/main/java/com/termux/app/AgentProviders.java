@@ -60,12 +60,6 @@ public final class AgentProviders {
     public static final String CLAUDE_CODE_NAME = "Claude Code";
     /** Offered until Claude Code is installed and can say what it has; "default" leaves the choice to it. */
     private static final String[] CLAUDE_CODE_MODELS = {"default", "opus", "sonnet", "haiku"};
-    /**
-     * The current models by their full names, offered besides what Claude Code lists: the Claude
-     * Code that runs in Termux is an older one and only lists the models of its day.
-     */
-    private static final String[] CLAUDE_CODE_NEWER = {
-            "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"};
 
     public static boolean isClaudeCode(String baseUrl) {
         return baseUrl != null && baseUrl.startsWith("claude-code://");
@@ -334,11 +328,6 @@ public final class AgentProviders {
                     AgentExtensions.shellPath(c), AgentExtensions.termuxEnv(c), 45_000);
             if (listed.isEmpty()) {
                 listed.addAll(java.util.Arrays.asList(CLAUDE_CODE_MODELS));
-            }
-            for (String newer : CLAUDE_CODE_NEWER) {
-                if (!listed.contains(newer)) {
-                    listed.add(newer);
-                }
             }
             cacheModels(c, p.id, listed);
             return listed;

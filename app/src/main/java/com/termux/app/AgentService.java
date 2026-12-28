@@ -1136,7 +1136,7 @@ public final class AgentService extends Service {
         SharedPreferences sessions = getSharedPreferences("agent_claude_code", MODE_PRIVATE);
         try {
             run.log.onUserMessage(shownPrompt);
-            String waiting = prepareClaudeCode(run);
+            String waiting = prepareClaudeCode(run, false);
             if (waiting != null) {
                 run.log.onAssistantTextDelta(waiting);
                 run.reply = waiting;
@@ -1189,13 +1189,23 @@ public final class AgentService extends Service {
             try {
                 result = claude.run(prompt, session, free, system, model, listener);
             } catch (java.io.IOException e) {
-                if (session == null || claude.isCancelled() || e.getMessage() == null
-                        || !e.getMessage().contains("No conversation found")) {
+                String why = e.getMessage() == null ? "" : e.getMessage();
+                if (claude.isCancelled()) {
+                    throw e;
+                } else if (why.contains("claude_code_version_too_old") || why.contains("or newer is required")) {
+                    // The model needs a newer Claude Code than the one installed: fetch it and ask again.
+                    String waiting2 = prepareClaudeCode(run, true);
+                    if (waiting2 != null) {
+                        throw e;
+                    }
+                    result = claude.run(prompt, session, free, system, model, listener);
+                } else if (session != null && why.contains("No conversation found")) {
+                    // Claude Code no longer has that session (reinstalled, cleaned up): start a new one.
+                    sessions.edit().remove(run.id).apply();
+                    result = claude.run(prompt, null, free, system, model, listener);
+                } else {
                     throw e;
                 }
-                // Claude Code no longer has that session (reinstalled, cleaned up): start a new one.
-                sessions.edit().remove(run.id).apply();
-                result = claude.run(prompt, null, free, system, model, listener);
             }
             if (result.sessionId != null) {
                 sessions.edit().putString(run.id, result.sessionId).apply();
@@ -1210,35 +1220,70 @@ public final class AgentService extends Service {
     }
 
     /**
-     * The newest Claude Code that runs in Termux: later ones are built for another C library than
-     * Android's (reported by users, anthropics/claude-code#50270).
+     * Installs the current Claude Code in Termux. Its Linux build needs glibc, which Android does
+     * not have, so it is started with Termux's own glibc loader. The file is the one Anthropic
+     * publishes, checked against its checksum and left as it is.
      */
-    private static final String CLAUDE_CODE_VERSION = "2.1.112";
+    private static final String CLAUDE_CODE_INSTALL = ""
+                    + "set -e\n"
+                    + "export DEBIAN_FRONTEND=noninteractive\n"
+                    + "BASE=https://downloads.claude.ai/claude-code-releases\n"
+                    + "DIR=\"$HOME/.agent/claude-code\"\n"
+                    + "case \"$(uname -m)\" in aarch64|arm64) ARCH=arm64 ;; x86_64) ARCH=x64 ;; *) echo \"Claude Code has no build for $(uname -m).\"; exit 1 ;; esac\n"
+                    + "echo \"Installing the glibc libraries Claude Code needs...\"\n"
+                    + "pkg install -y -o Dpkg::Options::=--force-confold glibc-repo\n"
+                    + "pkg install -y -o Dpkg::Options::=--force-confold glibc-runner curl\n"
+                    + "LOADER=$(ls \"$PREFIX\"/glibc/lib/ld-linux-*.so.* | head -n 1)\n"
+                    + "[ -x \"$LOADER\" ] || { echo \"The glibc loader is missing.\"; exit 1; }\n"
+                    + "VERSION=$(curl -fsSL \"$BASE/latest\")\n"
+                    + "case \"$VERSION\" in [0-9]*.[0-9]*.[0-9]*) ;; *) echo \"Could not find the current Claude Code version.\"; exit 1 ;; esac\n"
+                    + "SUM=$(curl -fsSL \"$BASE/$VERSION/manifest.json\" | tr -d '\\n ' | grep -o \"\\\"linux-$ARCH\\\":{[^{}]*\" | grep -o '\"checksum\":\"[a-f0-9]*' | cut -d'\"' -f4)\n"
+                    + "[ ${#SUM} -eq 64 ] || { echo \"Could not read the checksum of Claude Code $VERSION.\"; exit 1; }\n"
+                    + "mkdir -p \"$DIR\"\n"
+                    + "echo \"Downloading Claude Code $VERSION (linux-$ARCH)...\"\n"
+                    + "curl -fL --progress-bar -o \"$DIR/claude.new\" \"$BASE/$VERSION/linux-$ARCH/claude\"\n"
+                    + "[ \"$(sha256sum \"$DIR/claude.new\" | cut -c1-64)\" = \"$SUM\" ] || { rm -f \"$DIR/claude.new\"; echo \"The download does not match its checksum.\"; exit 1; }\n"
+                    + "chmod 700 \"$DIR/claude.new\"\n"
+                    + "mv \"$DIR/claude.new\" \"$DIR/claude.bin\"\n"
+                    + "npm uninstall -g @anthropic-ai/claude-code >/dev/null 2>&1 || true\n"
+                    + "rm -f \"$PREFIX/bin/claude\"\n"
+                    + "cat > \"$PREFIX/bin/claude\" <<WRAPPER\n"
+                    + "#!$PREFIX/bin/sh\n"
+                    + "# Runs Claude Code, as published, with Termux's glibc. Written by Agentic Termux.\n"
+                    + "unset LD_PRELOAD\n"
+                    + "export SHELL=\"$PREFIX/bin/bash\" DISABLE_AUTOUPDATER=1\n"
+                    + "exec \"$LOADER\" --library-path \"$PREFIX/glibc/lib\" \"$DIR/claude.bin\" \"\\$@\"\n"
+                    + "WRAPPER\n"
+                    + "chmod 700 \"$PREFIX/bin/claude\"\n"
+                    + "if claude --version; then exit 0; fi\n"
+                    // Android stops some Linux programs it was not built for. The older Claude Code is
+                    // plain JavaScript and runs anywhere Node does, but only knows the older models.
+                    + "echo \"Claude Code $VERSION does not start on this device. Installing the older 2.1.112 instead; it only has the older models.\"\n"
+                    + "rm -f \"$PREFIX/bin/claude\" \"$DIR/claude.bin\"\n"
+                    + "node --version >/dev/null 2>&1 || { pkg upgrade -y -o Dpkg::Options::=--force-confold; pkg install -y -o Dpkg::Options::=--force-confold nodejs; }\n"
+                    + "npm install -g @anthropic-ai/claude-code@2.1.112\n"
+                    + "claude --version\n";
 
     /**
      * Gets Claude Code ready by itself: installs it in Termux when it is missing, and opens its
      * sign-in in a terminal when nobody is signed in. Signing in is Claude Code's own doing, in
      * its own screen; the app does not see it.
      *
+     * @param update true to fetch the current version even when one is installed
      * @return null when it is ready, else what to tell the user instead of an answer
      */
-    private String prepareClaudeCode(final Run run) throws Exception {
+    private String prepareClaudeCode(final Run run, boolean update) throws Exception {
         ProcessCommandRunner shell = new ProcessCommandRunner(termuxShellPath(), shellEnv());
         java.util.function.BooleanSupplier stopped = () -> run.stopRequested;
         String home = AgentPrefs.defaultWorkDir(this);
-        if (shell.run("command -v claude >/dev/null 2>&1", home, 20_000).exitCode() != 0) {
+        if (update || shell.run("command -v claude >/dev/null 2>&1", home, 20_000).exitCode() != 0) {
             final String id = "claude-code-setup-" + System.currentTimeMillis();
             final String name = "claude_code_setup";
-            String command = "export DEBIAN_FRONTEND=noninteractive; "
-                    // A Node that does not start was installed over older libraries: bring Termux up to date first.
-                    + "{ node --version >/dev/null 2>&1 || { pkg upgrade -y -o Dpkg::Options::=--force-confold"
-                    + " && pkg install -y -o Dpkg::Options::=--force-confold nodejs; }; } "
-                    + "&& npm install -g @anthropic-ai/claude-code@" + CLAUDE_CODE_VERSION + " && claude --version";
             run.log.onToolCallStart(id, name);
             JsonObject args = new JsonObject();
-            args.addProperty("command", command);
+            args.addProperty("command", update ? "Update Claude Code" : "Install Claude Code");
             run.log.onToolCallArgsComplete(id, name, args.toString());
-            com.termux.agent.core.tool.CommandResult result = shell.run(command, home, 20 * 60_000,
+            com.termux.agent.core.tool.CommandResult result = shell.run(CLAUDE_CODE_INSTALL, home, 30 * 60_000,
                     new com.termux.agent.core.tool.CommandOutputListener() {
                         @Override
                         public void onOutput(String delta) {
@@ -1250,8 +1295,9 @@ public final class AgentService extends Service {
                             run.log.onCommandErrorOutput(id, name, delta);
                         }
                     }, stopped);
-            run.log.onToolResult(id, name, result.exitCode() == 0 ? "Claude Code " + result.stdout().trim().replaceAll("(?s).*\\n", "")
-                    + " installed." : "Exit " + result.exitCode());
+            String[] lines = result.stdout().trim().split("\n");
+            run.log.onToolResult(id, name, result.exitCode() == 0 ? "Installed Claude Code " + lines[lines.length - 1].trim()
+                    : "Exit " + result.exitCode() + ": " + lines[lines.length - 1].trim());
             if (run.stopRequested) {
                 return getString(R.string.agent_claude_code_setup_stopped);
             }
@@ -1271,7 +1317,9 @@ public final class AgentService extends Service {
                     android.net.Uri.fromFile(new java.io.File(bash)));
             open.setClass(this, TermuxService.class);
             open.putExtra(com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE.EXTRA_ARGUMENTS, new String[] {"-c",
-                    "node \"$(command -v claude)\" auth login; echo; echo 'When you are signed in, go back to the agent and send your message again.'; exec bash"});
+                    // The older one is a script for Node, which this terminal cannot start by its first line.
+                    "if [ -x \"$HOME/.agent/claude-code/claude.bin\" ]; then claude auth login;"
+                            + " else node \"$(command -v claude)\" auth login; fi; echo; echo 'When you are signed in, go back to the agent and send your message again.'; exec bash"});
             open.putExtra(com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE.EXTRA_RUNNER, "terminal-session");
             open.putExtra(com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE.EXTRA_SESSION_ACTION, "0");
             open.putExtra(com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE.EXTRA_SHELL_NAME, "claude login");
