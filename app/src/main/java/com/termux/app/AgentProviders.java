@@ -58,8 +58,14 @@ public final class AgentProviders {
      */
     public static final String CLAUDE_CODE_URL = "claude-code://termux";
     public static final String CLAUDE_CODE_NAME = "Claude Code";
-    /** What Claude Code's --model takes; "default" leaves the choice to it. */
+    /** Offered until Claude Code is installed and can say what it has; "default" leaves the choice to it. */
     private static final String[] CLAUDE_CODE_MODELS = {"default", "opus", "sonnet", "haiku"};
+    /**
+     * The current models by their full names, offered besides what Claude Code lists: the Claude
+     * Code that runs in Termux is an older one and only lists the models of its day.
+     */
+    private static final String[] CLAUDE_CODE_NEWER = {
+            "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"};
 
     public static boolean isClaudeCode(String baseUrl) {
         return baseUrl != null && baseUrl.startsWith("claude-code://");
@@ -323,9 +329,19 @@ public final class AgentProviders {
     /** Fetches a provider's model list (blocking); sorted, cached when non-empty. */
     public static List<String> fetchModels(Context c, Provider p) {
         if (isClaudeCode(p.baseUrl)) {
-            List<String> fixed = new ArrayList<>(java.util.Arrays.asList(CLAUDE_CODE_MODELS));
-            cacheModels(c, p.id, fixed);
-            return fixed;
+            // Asked of Claude Code itself, so the list follows the account and the installed version.
+            List<String> listed = com.termux.agent.core.claudecode.ClaudeCodeEngine.models(
+                    AgentExtensions.shellPath(c), AgentExtensions.termuxEnv(c), 45_000);
+            if (listed.isEmpty()) {
+                listed.addAll(java.util.Arrays.asList(CLAUDE_CODE_MODELS));
+            }
+            for (String newer : CLAUDE_CODE_NEWER) {
+                if (!listed.contains(newer)) {
+                    listed.add(newer);
+                }
+            }
+            cacheModels(c, p.id, listed);
+            return listed;
         }
         List<String> models = new ArrayList<>(AgentContextWindows.listModels(p.baseUrl, p.apiKey));
         Collections.sort(models, String.CASE_INSENSITIVE_ORDER);

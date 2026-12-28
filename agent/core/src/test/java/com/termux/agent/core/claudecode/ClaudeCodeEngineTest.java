@@ -113,6 +113,21 @@ class ClaudeCodeEngineTest {
         assertFalse(ClaudeCodeEngine.command("x; rm -rf ~", false, false, "a b; c").contains(";"));
     }
 
+    @Test
+    void readsTheModelListClaudeCodeReports(@TempDir File dir) throws Exception {
+        String answer = "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"models\","
+                + "\"response\":{\"models\":[{\"value\":\"default\",\"displayName\":\"Default\"},"
+                + "{\"value\":\"opus[1m]\"},{\"value\":\"haiku\"}]}}}";
+        assertEquals(java.util.Arrays.asList("default", "opus[1m]", "haiku"), ClaudeCodeEngine.modelsIn(answer));
+        assertEquals(null, ClaudeCodeEngine.modelsIn("{\"type\":\"system\",\"subtype\":\"init\"}"));
+        // The request goes in on standard input, and the answer is read from what comes back.
+        Map<String, String> env = fakeClaude(dir, "read line\ncase \"$line\" in *initialize*) cat <<'EOF'\n" + answer + "\nEOF\n;; esac\n");
+        assertEquals(java.util.Arrays.asList("default", "opus[1m]", "haiku"), ClaudeCodeEngine.models("/bin/sh", env, 10_000));
+        Map<String, String> none = new HashMap<>();
+        none.put("PATH", dir.getAbsolutePath() + "/nothing");
+        assertTrue(ClaudeCodeEngine.models("/bin/sh", none, 10_000).isEmpty());
+    }
+
     private static Map<String, String> fakeClaude(File dir, String script) throws IOException {
         File bin = new File(dir, "claude");
         try (FileWriter w = new FileWriter(bin)) {

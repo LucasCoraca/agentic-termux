@@ -160,6 +160,80 @@ public final class ClaudeCodeEngine {
         return new Result(parser.sessionId, parser.finalText());
     }
 
+    /**
+     * Asks the installed Claude Code which models it offers this account, the way its own SDK
+     * does. Empty when it is not installed or does not answer in time.
+     */
+    public static List<String> models(String shellPath, Map<String, String> env, long timeoutMillis) {
+        List<String> out = new ArrayList<>();
+        Process p = null;
+        try {
+            ProcessBuilder pb = new ProcessBuilder(shellPath, "-c",
+                    "exec claude -p --input-format stream-json --output-format stream-json --verbose 2>/dev/null");
+            if (env != null) {
+                pb.environment().putAll(env);
+            }
+            final Process started = pb.start();
+            p = started;
+            Thread watchdog = new Thread(() -> {
+                try {
+                    Thread.sleep(timeoutMillis);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                started.destroy();
+            }, "claude-code-models");
+            watchdog.setDaemon(true);
+            watchdog.start();
+            OutputStream in = started.getOutputStream();
+            in.write("{\"type\":\"control_request\",\"request_id\":\"models\",\"request\":{\"subtype\":\"initialize\"}}\n"
+                    .getBytes(StandardCharsets.UTF_8));
+            in.flush();
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(started.getInputStream(), StandardCharsets.UTF_8))) {
+                for (String line; (line = r.readLine()) != null; ) {
+                    List<String> found = modelsIn(line);
+                    if (found != null) {
+                        out.addAll(found);
+                        break;
+                    }
+                }
+            }
+            watchdog.interrupt();
+        } catch (IOException | RuntimeException ignored) {
+            // Not installed, or an older Claude Code that does not answer this.
+        } finally {
+            if (p != null) {
+                p.destroy();
+            }
+        }
+        return out;
+    }
+
+    /** The model names in Claude Code's answer to "initialize", or null when the line is not that answer. */
+    static List<String> modelsIn(String line) {
+        try {
+            JsonElement e = JsonParser.parseString(line);
+            if (!e.isJsonObject() || !"control_response".equals(Parser.str(e.getAsJsonObject(), "type"))) {
+                return null;
+            }
+            List<String> out = new ArrayList<>();
+            JsonElement response = e.getAsJsonObject().get("response");
+            JsonElement inner = response != null && response.isJsonObject() ? response.getAsJsonObject().get("response") : null;
+            JsonElement models = inner != null && inner.isJsonObject() ? inner.getAsJsonObject().get("models") : null;
+            if (models != null && models.isJsonArray()) {
+                for (JsonElement m : models.getAsJsonArray()) {
+                    String value = m.isJsonObject() ? Parser.str(m.getAsJsonObject(), "value") : "";
+                    if (!value.isEmpty() && !out.contains(value)) {
+                        out.add(value);
+                    }
+                }
+            }
+            return out;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
     private static String tail(String text) {
         return text.length() > 600 ? "…" + text.substring(text.length() - 600) : text;
     }
@@ -305,7 +379,7 @@ public final class ClaudeCodeEngine {
             return new JsonArray();
         }
 
-        private static String str(JsonObject o, String key) {
+        static String str(JsonObject o, String key) {
             JsonElement e = o.get(key);
             return e != null && e.isJsonPrimitive() ? e.getAsString() : "";
         }
