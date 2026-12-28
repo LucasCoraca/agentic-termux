@@ -99,7 +99,6 @@ public final class ClaudeCodeEngine {
         if (workDir != null && !workDir.isEmpty() && new File(workDir).isDirectory()) {
             pb.directory(new File(workDir));
         }
-        listener.onUserMessage(prompt);
         final Process p = pb.start();
         process = p;
         if (cancelled) {

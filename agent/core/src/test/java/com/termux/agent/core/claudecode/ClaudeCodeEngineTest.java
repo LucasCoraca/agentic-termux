@@ -136,7 +136,6 @@ class ClaudeCodeEngineTest {
                 .run("say hi", null, false, "be brief", "", seen);
         assertEquals("11111111-2222-3333-4444-555555555555", result.sessionId);
         assertEquals("It said hi.", result.text);
-        assertEquals("user:say hi", seen.events.get(0));
         assertEquals("done:It said hi.", seen.events.get(seen.events.size() - 1));
         assertEquals("say hi", new String(java.nio.file.Files.readAllBytes(new File(dir, "claude.stdin").toPath())));
         assertTrue(new String(java.nio.file.Files.readAllBytes(new File(dir, "claude.args").toPath()))

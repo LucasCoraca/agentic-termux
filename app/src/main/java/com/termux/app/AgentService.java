@@ -1130,12 +1130,16 @@ public final class AgentService extends Service {
         }
         SharedPreferences sessions = getSharedPreferences("agent_claude_code", MODE_PRIVATE);
         try {
+            run.log.onUserMessage(prompt);
+            String waiting = prepareClaudeCode(run);
+            if (waiting != null) {
+                run.log.onAssistantTextDelta(waiting);
+                run.reply = waiting;
+                run.log.onComplete(waiting);
+                completeRun(run, getString(R.string.agent_status_done), false);
+                return;
+            }
             AgentListener listener = new AgentListener() {
-                @Override
-                public void onUserMessage(String userPrompt) {
-                    run.log.onUserMessage(userPrompt);
-                }
-
                 @Override
                 public void onStep(int step) {
                     run.log.onStep(step);
@@ -1186,6 +1190,80 @@ public final class AgentService extends Service {
         } finally {
             run.claudeCode = null;
         }
+    }
+
+    /**
+     * The newest Claude Code that runs in Termux: later ones are built for another C library than
+     * Android's (reported by users, anthropics/claude-code#50270).
+     */
+    private static final String CLAUDE_CODE_VERSION = "2.1.112";
+
+    /**
+     * Gets Claude Code ready by itself: installs it in Termux when it is missing, and opens its
+     * sign-in in a terminal when nobody is signed in. Signing in is Claude Code's own doing, in
+     * its own screen; the app does not see it.
+     *
+     * @return null when it is ready, else what to tell the user instead of an answer
+     */
+    private String prepareClaudeCode(final Run run) throws Exception {
+        ProcessCommandRunner shell = new ProcessCommandRunner(termuxShellPath(), shellEnv());
+        java.util.function.BooleanSupplier stopped = () -> run.stopRequested;
+        String home = AgentPrefs.defaultWorkDir(this);
+        if (shell.run("command -v claude >/dev/null 2>&1", home, 20_000).exitCode() != 0) {
+            final String id = "claude-code-setup-" + System.currentTimeMillis();
+            final String name = "claude_code_setup";
+            String command = "export DEBIAN_FRONTEND=noninteractive; "
+                    // A Node that does not start was installed over older libraries: bring Termux up to date first.
+                    + "{ node --version >/dev/null 2>&1 || { pkg upgrade -y -o Dpkg::Options::=--force-confold"
+                    + " && pkg install -y -o Dpkg::Options::=--force-confold nodejs; }; } "
+                    + "&& npm install -g @anthropic-ai/claude-code@" + CLAUDE_CODE_VERSION + " && claude --version";
+            run.log.onToolCallStart(id, name);
+            JsonObject args = new JsonObject();
+            args.addProperty("command", command);
+            run.log.onToolCallArgsComplete(id, name, args.toString());
+            com.termux.agent.core.tool.CommandResult result = shell.run(command, home, 20 * 60_000,
+                    new com.termux.agent.core.tool.CommandOutputListener() {
+                        @Override
+                        public void onOutput(String delta) {
+                            run.log.onCommandOutput(id, name, delta);
+                        }
+
+                        @Override
+                        public void onError(String delta) {
+                            run.log.onCommandErrorOutput(id, name, delta);
+                        }
+                    }, stopped);
+            run.log.onToolResult(id, name, result.exitCode() == 0 ? "Claude Code " + result.stdout().trim().replaceAll("(?s).*\\n", "")
+                    + " installed." : "Exit " + result.exitCode());
+            if (run.stopRequested) {
+                return getString(R.string.agent_claude_code_setup_stopped);
+            }
+            if (result.exitCode() != 0) {
+                throw new java.io.IOException(getString(R.string.agent_claude_code_setup_failed));
+            }
+        }
+        com.termux.agent.core.tool.CommandResult status = shell.run("claude auth status 2>&1", home, 60_000);
+        String said = status.stdout().replaceAll("\\s+", "");
+        boolean signedOut = said.contains("\"loggedIn\":false") || said.toLowerCase(java.util.Locale.ROOT).contains("notloggedin");
+        if (!signedOut) {
+            return null; // Signed in, or this version cannot say: the run itself will tell.
+        }
+        try {
+            String bash = com.termux.shared.termux.TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH + "/bash";
+            Intent open = new Intent(com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE.ACTION_SERVICE_EXECUTE,
+                    android.net.Uri.fromFile(new java.io.File(bash)));
+            open.setClass(this, TermuxService.class);
+            open.putExtra(com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE.EXTRA_ARGUMENTS, new String[] {"-c",
+                    "node \"$(command -v claude)\" auth login; echo; echo 'When you are signed in, go back to the agent and send your message again.'; exec bash"});
+            open.putExtra(com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE.EXTRA_RUNNER, "terminal-session");
+            open.putExtra(com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE.EXTRA_SESSION_ACTION, "0");
+            open.putExtra(com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE.EXTRA_SHELL_NAME, "claude login");
+            androidx.core.content.ContextCompat.startForegroundService(this, open);
+        } catch (RuntimeException e) {
+            android.util.Log.w("AgentService", "sign-in terminal not opened", e);
+            return getString(R.string.agent_claude_code_sign_in_manual);
+        }
+        return getString(R.string.agent_claude_code_sign_in);
     }
 
     private void restoreRunningStatus() {

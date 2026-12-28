@@ -243,7 +243,11 @@
     <string name="agent_notification_access_label">Agentic Termux agent</string>
     <string name="agent_settings_section_engine">Engine (experimental)</string>
     <string name="agent_settings_claude_code">Use Claude Code</string>
-    <string name="agent_settings_claude_code_desc">Messages are answered by the Claude Code you installed in Termux and signed in to with \"claude auth login\", using your own Claude account. It uses its own tools: the app\'s memory, calendar, notifications, routines and secrets are not available to it, and it cannot ask before running a tool. With \"Run tools without asking\" off it only does what needs no approval.</string>
+    <string name="agent_settings_claude_code_desc">Messages are answered by Claude Code, using your own Claude account. The first message installs it in Termux and opens its sign-in in a terminal; after that it just works. It uses its own tools: the app\'s memory, calendar, notifications, routines and secrets are not available to it, and it cannot ask before running a tool. With \"Run tools without asking\" off it only does what needs no approval.</string>
+    <string name="agent_claude_code_sign_in">Claude Code is installed. I opened its sign-in in a terminal: sign in there with your Claude account, then come back and send your message again.</string>
+    <string name="agent_claude_code_sign_in_manual">Claude Code is installed but nobody is signed in. Open the terminal, run \"claude auth login\", then send your message again.</string>
+    <string name="agent_claude_code_setup_failed">Claude Code could not be installed. The output above says why; check the internet connection and try again.</string>
+    <string name="agent_claude_code_setup_stopped">Stopped before Claude Code was installed.</string>
     <string name="agent_secrets_title">Secrets</string>
     <string name="agent_settings_secrets">Passwords and keys</string>
     <string name="agent_settings_secrets_none">None saved. The agent asks when it needs one.</string>
