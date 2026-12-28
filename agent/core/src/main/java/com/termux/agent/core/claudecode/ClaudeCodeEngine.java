@@ -126,14 +126,16 @@ public final class ClaudeCodeEngine {
         }
         Parser parser = new Parser(listener);
         List<String> stray = new ArrayList<>();
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
-            for (String line; (line = r.readLine()) != null; ) {
-                if (!parser.feed(line) && !line.trim().isEmpty() && stray.size() < 20) {
-                    stray.add(line.trim());
-                }
+        Lines lines = new Lines(p.getInputStream());
+        for (String line; (line = lines.next()) != null; ) {
+            if (!parser.feed(line) && !line.trim().isEmpty() && stray.size() < 20) {
+                stray.add(line.trim());
+            }
+            if (parser.finished) {
+                break; // The result is the last word; what it left running may hold the pipe open.
             }
         }
-        int exit = p.waitFor();
+        int exit = exitOf(p, parser.finished ? 5000 : 20000);
         stderr.join(2000);
         process = null;
         if (cancelled) {
@@ -189,13 +191,12 @@ public final class ClaudeCodeEngine {
             in.write("{\"type\":\"control_request\",\"request_id\":\"models\",\"request\":{\"subtype\":\"initialize\"}}\n"
                     .getBytes(StandardCharsets.UTF_8));
             in.flush();
-            try (BufferedReader r = new BufferedReader(new InputStreamReader(started.getInputStream(), StandardCharsets.UTF_8))) {
-                for (String line; (line = r.readLine()) != null; ) {
-                    List<String> found = modelsIn(line);
-                    if (found != null) {
-                        out.addAll(found);
-                        break;
-                    }
+            Lines lines = new Lines(started.getInputStream());
+            for (String line; (line = lines.next()) != null; ) {
+                List<String> found = modelsIn(line);
+                if (found != null) {
+                    out.addAll(found);
+                    break;
                 }
             }
             watchdog.interrupt();
@@ -231,6 +232,75 @@ public final class ClaudeCodeEngine {
             return out;
         } catch (RuntimeException e) {
             return null;
+        }
+    }
+
+    /** The exit code, giving the process a moment to end by itself before it is ended. */
+    private static int exitOf(Process p, long patienceMillis) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + patienceMillis;
+        while (true) {
+            try {
+                return p.exitValue();
+            } catch (IllegalThreadStateException running) {
+                if (System.currentTimeMillis() > deadline) {
+                    p.destroy();
+                    return -1;
+                }
+                Thread.sleep(50);
+            }
+        }
+    }
+
+    /**
+     * Reads a process's output a line at a time. On Android, when the process ends while a read
+     * is waiting, the read fails with "interrupted by close()" and the rest of the output is
+     * handed over in memory: reading again gets it, so such a failure is not the end.
+     */
+    static final class Lines {
+        private final InputStreamReader reader;
+        private final StringBuilder pending = new StringBuilder();
+        private final char[] buffer = new char[8192];
+        private boolean ended;
+
+        Lines(java.io.InputStream in) {
+            reader = new InputStreamReader(in, StandardCharsets.UTF_8);
+        }
+
+        /** The next line, or null at the end of the output. */
+        String next() {
+            while (true) {
+                int newline = pending.indexOf("\n");
+                if (newline >= 0) {
+                    String line = pending.substring(0, newline);
+                    pending.delete(0, newline + 1);
+                    return line.endsWith("\r") ? line.substring(0, line.length() - 1) : line;
+                }
+                if (ended) {
+                    if (pending.length() == 0) {
+                        return null;
+                    }
+                    String last = pending.toString();
+                    pending.setLength(0);
+                    return last;
+                }
+                int failures = 0;
+                while (true) {
+                    try {
+                        int n = reader.read(buffer);
+                        if (n < 0) {
+                            ended = true;
+                        } else {
+                            pending.append(buffer, 0, n);
+                        }
+                        break;
+                    } catch (IOException e) {
+                        if (++failures > 3) {
+                            ended = true;
+                            break;
+                        }
+                    }
+                }
+            }
         }
     }
 

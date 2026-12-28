@@ -158,6 +158,38 @@ class ClaudeCodeEngineTest {
     }
 
     @Test
+    void theResultEndsTheTurnEvenIfSomethingKeepsThePipeOpen(@TempDir File dir) throws Exception {
+        Map<String, String> env = fakeClaude(dir, "cat >/dev/null\ncat <<'EOF'\n" + RUN[RUN.length - 1] + "\nEOF\nsleep 30\n");
+        long start = System.currentTimeMillis();
+        ClaudeCodeEngine.Result result = new ClaudeCodeEngine("/bin/sh", env, null).run("hi", null, false, "", "", new Seen());
+        assertEquals("It said hi.", result.text);
+        assertTrue(System.currentTimeMillis() - start < 15_000);
+    }
+
+    @Test
+    void linesSurviveAReadThatFailsOnce() {
+        byte[] data = "one\ntwo\nlast".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        java.io.InputStream flaky = new java.io.InputStream() {
+            int at;
+            boolean failed;
+
+            @Override
+            public int read() throws IOException {
+                if (at == 5 && !failed) {
+                    failed = true;
+                    throw new IOException("read interrupted by close() on another thread");
+                }
+                return at < data.length ? data[at++] : -1;
+            }
+        };
+        ClaudeCodeEngine.Lines lines = new ClaudeCodeEngine.Lines(flaky);
+        assertEquals("one", lines.next());
+        assertEquals("two", lines.next());
+        assertEquals("last", lines.next());
+        assertEquals(null, lines.next());
+    }
+
+    @Test
     void sayWhenItIsNotInstalledOrFails(@TempDir File dir) throws Exception {
         Map<String, String> none = new HashMap<>();
         none.put("PATH", dir.getAbsolutePath());
