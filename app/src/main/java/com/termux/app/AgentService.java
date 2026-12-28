@@ -189,6 +189,8 @@ public final class AgentService extends Service {
         /** Messages the user sent before the engine existed. */
         final java.util.Queue<String> earlySteer = new java.util.concurrent.ConcurrentLinkedQueue<>();
         volatile AgentEngine engine;
+        /** Set instead of {@link #engine} while Claude Code runs the turn. */
+        volatile com.termux.agent.core.claudecode.ClaudeCodeEngine claudeCode;
         volatile boolean running = true;
         volatile boolean stopRequested;
         volatile String prompt = "";
@@ -577,8 +579,8 @@ public final class AgentService extends Service {
      */
     public boolean steer(String conversationId, String text) {
         Run run = mRuns.get(conversationId == null ? "" : conversationId);
-        if (run == null || !run.running || TextUtils.isEmpty(text)) {
-            return false;
+        if (run == null || !run.running || TextUtils.isEmpty(text) || run.claudeCode != null) {
+            return false; // Claude Code takes one message a turn.
         }
         AgentEngine engine = run.engine;
         if (engine != null) {
@@ -622,6 +624,10 @@ public final class AgentService extends Service {
         AgentEngine engine = run.engine;
         if (engine != null) {
             engine.cancel();
+        }
+        com.termux.agent.core.claudecode.ClaudeCodeEngine claudeCode = run.claudeCode;
+        if (claudeCode != null) {
+            claudeCode.cancel();
         }
         PermissionCallback pending;
         SecretCallback pendingSecret;
@@ -896,6 +902,10 @@ public final class AgentService extends Service {
                 }
             }
         }
+        if (run.routineId == null && !compactOnly && AgentPrefs.get(this).getBoolean(AgentPrefs.ENGINE_CLAUDE_CODE, false)) {
+            runClaudeCode(run, shownPrompt, config);
+            return;
+        }
         AgentEngine engine;
         try {
             engine = createEngine(run, config);
@@ -1104,6 +1114,77 @@ public final class AgentService extends Service {
             run.engine = null;
             // The main browser is free for another conversation; a browser of its own goes away.
             com.termux.app.browser.BrowserTool.runFinished(run.id);
+        }
+    }
+
+    /**
+     * A turn run by Claude Code, as the user installed it in Termux and signed in to it, instead
+     * of the built-in engine. It brings its own tools; the app's own are not offered to it yet.
+     */
+    private void runClaudeCode(final Run run, String prompt, AgentConfig config) {
+        final com.termux.agent.core.claudecode.ClaudeCodeEngine claude =
+                new com.termux.agent.core.claudecode.ClaudeCodeEngine(termuxShellPath(), shellEnv(), config.workingDir());
+        run.claudeCode = claude;
+        if (run.stopRequested) {
+            claude.cancel();
+        }
+        SharedPreferences sessions = getSharedPreferences("agent_claude_code", MODE_PRIVATE);
+        try {
+            AgentListener listener = new AgentListener() {
+                @Override
+                public void onUserMessage(String userPrompt) {
+                    run.log.onUserMessage(userPrompt);
+                }
+
+                @Override
+                public void onStep(int step) {
+                    run.log.onStep(step);
+                }
+
+                @Override
+                public void onAssistantTextDelta(String delta) {
+                    run.log.onAssistantTextDelta(delta);
+                }
+
+                @Override
+                public void onReasoningDelta(String delta) {
+                    run.log.onReasoningDelta(delta);
+                }
+
+                @Override
+                public void onToolCallStart(String id, String name) {
+                    run.log.onToolCallStart(id, name);
+                }
+
+                @Override
+                public void onToolCallArgsComplete(String id, String toolName, String args) {
+                    run.log.onToolCallArgsComplete(id, toolName, args);
+                }
+
+                @Override
+                public void onToolResult(String toolCallId, String toolName, String result) {
+                    run.log.onToolResult(toolCallId, toolName, result);
+                }
+
+                @Override
+                public void onComplete(String finalContent) {
+                    run.reply = finalContent == null ? "" : finalContent;
+                    run.log.onComplete(finalContent);
+                }
+            };
+            com.termux.agent.core.claudecode.ClaudeCodeEngine.Result result = claude.run(prompt,
+                    sessions.getString(run.id, null), MODE_FREE.equals(mPermissionModes.get(run.id)),
+                    "You are running inside Agentic Termux on the user's Android phone; the shell is Termux.",
+                    AgentPrefs.get(this).getString(AgentPrefs.CLAUDE_CODE_MODEL, ""), listener);
+            if (result.sessionId != null) {
+                sessions.edit().putString(run.id, result.sessionId).apply();
+            }
+            completeRun(run, getString(claude.isCancelled() ? R.string.agent_status_stopped : R.string.agent_status_done), false);
+        } catch (Exception e) {
+            run.log.onError(errorMessage(e));
+            completeRun(run, getString(R.string.agent_status_stopped), true);
+        } finally {
+            run.claudeCode = null;
         }
     }
 

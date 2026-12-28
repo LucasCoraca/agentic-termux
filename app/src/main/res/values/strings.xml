@@ -241,6 +241,9 @@
     <string name="agent_settings_notifications_on">Allowed: the agent can read what other apps notify you of</string>
     <string name="agent_settings_notifications_off">Not allowed. Tap, then turn on Agentic Termux, to let the agent read what other apps notify you of.</string>
     <string name="agent_notification_access_label">Agentic Termux agent</string>
+    <string name="agent_settings_section_engine">Engine (experimental)</string>
+    <string name="agent_settings_claude_code">Use Claude Code</string>
+    <string name="agent_settings_claude_code_desc">Messages are answered by the Claude Code you installed in Termux and signed in to with \"claude auth login\", using your own Claude account. It uses its own tools: the app\'s memory, calendar, notifications, routines and secrets are not available to it, and it cannot ask before running a tool. With \"Run tools without asking\" off it only does what needs no approval.</string>
     <string name="agent_secrets_title">Secrets</string>
     <string name="agent_settings_secrets">Passwords and keys</string>
     <string name="agent_settings_secrets_none">None saved. The agent asks when it needs one.</string>

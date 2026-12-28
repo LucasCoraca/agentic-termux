@@ -137,6 +137,10 @@ public final class AgentSettingsActivity extends AppCompatActivity {
         mSystemPromptValue.setMaxLines(2);
 
         LinearLayout assistant = section(content, R.string.agent_settings_section_assistant);
+        LinearLayout engine = section(content, R.string.agent_settings_section_engine);
+        switchRow(engine, getString(R.string.agent_settings_claude_code),
+                getString(R.string.agent_settings_claude_code_desc), com.termux.app.AgentPrefs.ENGINE_CLAUDE_CODE, false);
+
         switchRow(assistant, getString(R.string.agent_settings_memory),
                 getString(R.string.agent_settings_memory_desc), com.termux.app.AgentAssistant.PREF_MEMORY, true);
         mMemoryValue = row(assistant, getString(R.string.agent_memory_title), "", true,

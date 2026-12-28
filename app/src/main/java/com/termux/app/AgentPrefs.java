@@ -17,6 +17,9 @@ public final class AgentPrefs {
     public static final String CONTEXT_WINDOW_OVERRIDE = "context_window_override";
     public static final String AUTO_COMPACT = "auto_compact";
     public static final String DEFAULT_FREE_MODE = "default_free_mode";
+    /** Experimental: turns are run by the Claude Code the user installed in Termux. */
+    public static final String ENGINE_CLAUDE_CODE = "engine_claude_code";
+    public static final String CLAUDE_CODE_MODEL = "claude_code_model";
     public static final String SYSTEM_PROMPT = "system_prompt";
     public static final String TTS_MODEL = "tts_model";
     public static final String TTS_VOICE = "tts_voice";

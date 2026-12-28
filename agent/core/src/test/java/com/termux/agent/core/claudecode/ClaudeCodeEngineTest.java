@@ -1,0 +1,165 @@
+package com.termux.agent.core.claudecode;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.termux.agent.core.AgentListener;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.File;
+import java.io.FileWriter;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+class ClaudeCodeEngineTest {
+
+    private static final String[] RUN = {
+            "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"11111111-2222-3333-4444-555555555555\",\"tools\":[\"Bash\"]}",
+            "{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\"},\"parent_tool_use_id\":null}",
+            "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\"}},\"parent_tool_use_id\":null}",
+            "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{\"command\":\"echo hi\"}}]},\"parent_tool_use_id\":null}",
+            "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}]},\"parent_tool_use_id\":null}",
+            "{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\"},\"parent_tool_use_id\":null}",
+            "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"It said \"}},\"parent_tool_use_id\":null}",
+            "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hi.\"}},\"parent_tool_use_id\":null}",
+            "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"It said hi.\"}]},\"parent_tool_use_id\":null}",
+            "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"It said hi.\",\"session_id\":\"11111111-2222-3333-4444-555555555555\"}",
+    };
+
+    private static final class Seen implements AgentListener {
+        final List<String> events = new ArrayList<>();
+
+        @Override
+        public void onUserMessage(String prompt) {
+            events.add("user:" + prompt);
+        }
+
+        @Override
+        public void onAssistantTextDelta(String delta) {
+            events.add("text:" + delta);
+        }
+
+        @Override
+        public void onToolCallStart(String id, String name) {
+            events.add("start:" + id + ":" + name);
+        }
+
+        @Override
+        public void onToolCallArgsComplete(String id, String toolName, String args) {
+            events.add("args:" + id + ":" + args);
+        }
+
+        @Override
+        public void onToolResult(String toolCallId, String toolName, String result) {
+            events.add("result:" + toolName + ":" + result);
+        }
+
+        @Override
+        public void onComplete(String finalContent) {
+            events.add("done:" + finalContent);
+        }
+    }
+
+    @Test
+    void eventsBecomeListenerCalls() {
+        Seen seen = new Seen();
+        ClaudeCodeEngine.Parser parser = new ClaudeCodeEngine.Parser(seen);
+        for (String line : RUN) {
+            assertTrue(parser.feed(line));
+        }
+        assertFalse(parser.feed("npm warn something"));
+        assertEquals("11111111-2222-3333-4444-555555555555", parser.sessionId);
+        assertTrue(parser.finished);
+        assertEquals("It said hi.", parser.finalText());
+        // The tool is announced once, and text that was streamed is not repeated when it arrives whole.
+        assertEquals(java.util.Arrays.asList("start:t1:Bash", "args:t1:{\"command\":\"echo hi\"}", "result:Bash:hi",
+                "text:It said ", "text:hi."), seen.events);
+    }
+
+    @Test
+    void textWithoutPartialEventsIsStillShown() {
+        Seen seen = new Seen();
+        ClaudeCodeEngine.Parser parser = new ClaudeCodeEngine.Parser(seen);
+        parser.feed("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Whole.\"}]}}");
+        assertEquals(java.util.Collections.singletonList("text:Whole."), seen.events);
+        assertEquals("Whole.", parser.finalText());
+    }
+
+    @Test
+    void whatASubAgentDoesIsNotShown() {
+        Seen seen = new Seen();
+        ClaudeCodeEngine.Parser parser = new ClaudeCodeEngine.Parser(seen);
+        parser.feed("{\"type\":\"assistant\",\"parent_tool_use_id\":\"t9\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"inner\"}]}}");
+        assertTrue(seen.events.isEmpty());
+    }
+
+    @Test
+    void commandLine() {
+        assertEquals("exec claude -p --output-format stream-json --verbose --include-partial-messages"
+                + " --permission-mode default", ClaudeCodeEngine.command(null, false, false, ""));
+        String c = ClaudeCodeEngine.command("11111111-2222-3333-4444-555555555555", true, true, "sonnet");
+        assertTrue(c.contains("--permission-mode bypassPermissions"));
+        assertTrue(c.contains("--resume 11111111-2222-3333-4444-555555555555"));
+        assertTrue(c.contains("--append-system-prompt \"$AGENT_CLAUDE_SYSTEM\""));
+        assertTrue(c.endsWith("--model sonnet"));
+        // Nothing that is not a session id or a model name reaches the shell.
+        assertFalse(ClaudeCodeEngine.command("x; rm -rf ~", false, false, "a b; c").contains(";"));
+    }
+
+    private static Map<String, String> fakeClaude(File dir, String script) throws IOException {
+        File bin = new File(dir, "claude");
+        try (FileWriter w = new FileWriter(bin)) {
+            w.write("#!/bin/sh\n" + script);
+        }
+        assertTrue(bin.setExecutable(true));
+        Map<String, String> env = new HashMap<>();
+        env.put("PATH", dir.getAbsolutePath() + ":/usr/bin:/bin");
+        return env;
+    }
+
+    @Test
+    void runsTheCommandAndReadsItsAnswer(@TempDir File dir) throws Exception {
+        StringBuilder script = new StringBuilder("cat > \"$0.stdin\"\necho \"$@\" > \"$0.args\"\n");
+        for (String line : RUN) {
+            script.append("cat <<'EOF'\n").append(line).append("\nEOF\n");
+        }
+        Map<String, String> env = fakeClaude(dir, script.toString());
+        Seen seen = new Seen();
+        ClaudeCodeEngine.Result result = new ClaudeCodeEngine("/bin/sh", env, dir.getAbsolutePath())
+                .run("say hi", null, false, "be brief", "", seen);
+        assertEquals("11111111-2222-3333-4444-555555555555", result.sessionId);
+        assertEquals("It said hi.", result.text);
+        assertEquals("user:say hi", seen.events.get(0));
+        assertEquals("done:It said hi.", seen.events.get(seen.events.size() - 1));
+        assertEquals("say hi", new String(java.nio.file.Files.readAllBytes(new File(dir, "claude.stdin").toPath())));
+        assertTrue(new String(java.nio.file.Files.readAllBytes(new File(dir, "claude.args").toPath()))
+                .contains("--append-system-prompt be brief"));
+    }
+
+    @Test
+    void sayWhenItIsNotInstalledOrFails(@TempDir File dir) throws Exception {
+        Map<String, String> none = new HashMap<>();
+        none.put("PATH", dir.getAbsolutePath());
+        IOException missing = assertThrows(IOException.class, () -> new ClaudeCodeEngine("/bin/sh", none, null)
+                .run("hi", null, false, "", "", new Seen()));
+        assertTrue(missing.getMessage().contains("not installed"), missing.getMessage());
+
+        Map<String, String> env = fakeClaude(dir, "cat >/dev/null\necho 'Invalid API key · Please run /login' >&2\nexit 1\n");
+        IOException failed = assertThrows(IOException.class, () -> new ClaudeCodeEngine("/bin/sh", env, null)
+                .run("hi", null, false, "", "", new Seen()));
+        assertTrue(failed.getMessage().contains("Please run /login"), failed.getMessage());
+
+        Map<String, String> env2 = fakeClaude(dir, "cat >/dev/null\necho '{\"type\":\"result\",\"subtype\":\"error_max_turns\","
+                + "\"is_error\":true,\"result\":\"\",\"session_id\":\"abcdefgh\"}'\n");
+        IOException error = assertThrows(IOException.class, () -> new ClaudeCodeEngine("/bin/sh", env2, null)
+                .run("hi", null, false, "", "", new Seen()));
+        assertTrue(error.getMessage().contains("error_max_turns"), error.getMessage());
+    }
+}
