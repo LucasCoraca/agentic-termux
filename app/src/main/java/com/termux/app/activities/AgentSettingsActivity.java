@@ -164,6 +164,12 @@ public final class AgentSettingsActivity extends AppCompatActivity {
             }
         });
 
+        LinearLayout car = section(content, R.string.agent_settings_section_car);
+        switchRow(car, getString(R.string.agent_settings_car), getString(R.string.agent_settings_car_desc),
+                com.termux.app.AgentCar.PREF_GREET, true);
+        row(car, getString(R.string.agent_settings_car_setup), getString(R.string.agent_settings_car_note), false, null)
+                .setMaxLines(10);
+
         LinearLayout secrets = section(content, R.string.agent_secrets_title);
         mSecretsValue = row(secrets, getString(R.string.agent_settings_secrets), "", true,
                 v -> startActivity(new android.content.Intent(this, AgentSecretsActivity.class)));

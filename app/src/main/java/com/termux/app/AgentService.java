@@ -210,18 +210,20 @@ public final class AgentService extends Service {
         volatile String routineId;
         volatile String routineName = "";
         volatile boolean routineAllTools;
+        /** Set when the prompt was an answer to a notification: said to the model next to it. */
+        volatile String replyNote;
 
-        Run(String id, int baseItems) {
+        Run(String id, AgentRunLog log) {
             this.id = id;
-            this.log = new AgentRunLog(baseItems);
+            this.log = log;
         }
     }
 
     private static final int NOTIFICATION_ID = 0x2A67;
     private static final String CHANNEL_ID = "agent";
     /** Alerting channel: reply finished / approval needed while the agent screen is not visible. */
-    private static final int ALERT_NOTIFICATION_ID = 0x2A68;
-    private static final String ALERT_CHANNEL_ID = "agent_alerts";
+    static final int ALERT_NOTIFICATION_ID = 0x2A68;
+    static final String ALERT_CHANNEL_ID = "agent_alerts";
     public static final String EXTRA_CONVERSATION_ID = "com.termux.agent.CONVERSATION_ID";
     /** Starts the service to run a routine. */
     public static final String EXTRA_ROUTINE_ID = "com.termux.agent.ROUTINE_ID";
@@ -297,6 +299,7 @@ public final class AgentService extends Service {
         if (nm != null) {
             nm.cancel(ALERT_NOTIFICATION_ID);
         }
+        AgentCar.cleared();
     }
 
     private static final long WAKE_LOCK_TIMEOUT_MILLIS = 12L * 60L * 60L * 1000L;
@@ -392,6 +395,10 @@ public final class AgentService extends Service {
         String routineId = intent == null ? null : intent.getStringExtra(EXTRA_ROUTINE_ID);
         if (routineId != null) {
             startRoutine(routineId);
+        }
+        String reply = intent == null ? null : intent.getStringExtra(AgentCar.EXTRA_REPLY_TEXT);
+        if (reply != null) {
+            startReply(intent.getStringExtra(EXTRA_CONVERSATION_ID), reply);
         }
         if (!isAnyRunning()) {
             stopForegroundCompat(); // Nothing was started after all.
@@ -656,7 +663,92 @@ public final class AgentService extends Service {
 
     public void sendPrompt(String prompt, List<String> images, AgentConfig config, String conversationId,
                            String permissionMode, int baseItems, Callback callback) {
-        sendPrompt(prompt, images, config, conversationId, permissionMode, baseItems, callback, null);
+        sendPrompt(prompt, images, config, conversationId, permissionMode, baseItems, callback, null, null);
+    }
+
+    /**
+     * The user answered the agent's notification, from the phone, a watch or by voice in a car:
+     * their next message in that conversation, with nobody looking at the chat.
+     */
+    private void startReply(String conversationId, String text) {
+        text = text == null ? "" : text.trim();
+        if (mDestroyed || text.isEmpty()) {
+            return;
+        }
+        String id = conversationId == null ? "" : conversationId;
+        if (!id.isEmpty() && steer(id, text)) {
+            AgentCar.replied(this, id, text); // Still working: it reads this before its next step.
+            return;
+        }
+        AgentConversations.Conversation conversation = null;
+        if (!id.isEmpty()) {
+            for (AgentConversations.Conversation c : AgentConversations.load(this)) {
+                if (id.equals(c.id)) {
+                    conversation = c;
+                }
+            }
+        }
+        if (conversation == null) {
+            conversation = AgentConversations.create();
+            conversation.title = text.length() > 40 ? text.substring(0, 40) + "…" : text;
+            conversation.workDir = AgentPrefs.defaultWorkDir(this);
+            conversation.permissionMode = AgentPrefs.get(this).getBoolean(AgentPrefs.DEFAULT_FREE_MODE, false)
+                    ? MODE_FREE : MODE_ASK;
+            AgentConversations.addFromBackground(this, conversation);
+            AgentCar.rename(id, conversation.id);
+            id = conversation.id;
+        }
+        AgentCar.replied(this, id, text);
+        AgentConfig config = backgroundConfig(TextUtils.isEmpty(conversation.workDir)
+                ? AgentPrefs.defaultWorkDir(this) : conversation.workDir);
+        if (config == null) {
+            postAlert(id, getString(R.string.agent_notification_error_title), "", getString(R.string.agent_status_config_required));
+            return;
+        }
+        // What the last run did unseen is kept in front of what this one does, for the chat to show both.
+        AgentRunLog log = null;
+        Run old = mRuns.get(id);
+        if (old != null && !old.running && old.log.live() == null && AgentRunLog.load(this, id) != null) {
+            log = old.log;
+        } else if (old == null) {
+            log = AgentRunLog.load(this, id);
+        }
+        if (log == null) {
+            log = new AgentRunLog(conversation.items.size());
+        }
+        String note = AgentCar.connected()
+                ? "(The user said this by voice while driving. Your answer is read aloud to them and they cannot look"
+                + " at a screen: answer in a few short spoken sentences, with no markdown, lists, tables, code or"
+                + " links, and nothing they would have to read. They cannot approve anything now, so do not start"
+                + " work that needs their approval; say what you would do and that it waits for them.)"
+                : "(The user answered from a notification and will read your answer in one: keep it short and plain.)";
+        sendPrompt(text, null, config, id, conversation.permissionMode, log.baseItems(), null, null, log, note);
+    }
+
+    /** The settings as they are now, for a run nobody started from the chat; null when no model is set up. */
+    private AgentConfig backgroundConfig(String workDir) {
+        SharedPreferences prefs = AgentPrefs.get(this);
+        String baseUrl = AgentPrefs.baseUrl(this);
+        String model = AgentPrefs.model(this);
+        if (TextUtils.isEmpty(baseUrl) || TextUtils.isEmpty(model)) {
+            return null;
+        }
+        List<String> extraDirs = new java.util.ArrayList<>();
+        extraDirs.add(AgentAttachments.dir().getAbsolutePath());
+        for (java.io.File root : AgentExtensions.get(this).skillRoots()) {
+            extraDirs.add(root.getAbsolutePath());
+        }
+        return AgentConfig.builder()
+                .baseUrl(baseUrl)
+                .apiKey(AgentPrefs.apiKey(this))
+                .model(model)
+                .systemPrompt(AgentPrefs.systemPrompt(this))
+                .workingDir(workDir)
+                .extraDirs(extraDirs)
+                .extraBody(AgentProviders.reasoningBody(this, AgentProviders.active(this), model))
+                .contextWindow(prefs.getInt(AgentPrefs.CONTEXT_WINDOW_OVERRIDE, 0))
+                .compactThreshold(prefs.getBoolean(AgentPrefs.AUTO_COMPACT, true) ? AgentPrefs.COMPACT_THRESHOLD : 2.0)
+                .build();
     }
 
     /**
@@ -674,9 +766,6 @@ public final class AgentService extends Service {
                 return; // Its last run is still going.
             }
         }
-        SharedPreferences prefs = AgentPrefs.get(this);
-        String baseUrl = AgentPrefs.baseUrl(this);
-        String model = AgentPrefs.model(this);
         AgentConversations.Conversation conversation = AgentConversations.create();
         conversation.title = routine.name;
         String workDir = AgentPrefs.defaultWorkDir(this);
@@ -684,7 +773,7 @@ public final class AgentService extends Service {
         long now = System.currentTimeMillis();
         try {
             routine = store.started(routineId, conversation.id, now);
-            if (TextUtils.isEmpty(baseUrl) || TextUtils.isEmpty(model)) {
+            if (backgroundConfig(workDir) == null) {
                 store.finished(routineId, com.termux.agent.core.routine.Routine.STATUS_ERROR,
                         getString(R.string.agent_status_config_required));
                 store.forgetConversation(routineId, conversation.id);
@@ -710,28 +799,22 @@ public final class AgentService extends Service {
             return;
         }
         AgentConversations.addFromBackground(this, conversation);
-        List<String> extraDirs = new java.util.ArrayList<>();
-        extraDirs.add(AgentAttachments.dir().getAbsolutePath());
-        for (java.io.File root : AgentExtensions.get(this).skillRoots()) {
-            extraDirs.add(root.getAbsolutePath());
+        AgentConfig config = backgroundConfig(workDir);
+        if (config == null) {
+            return;
         }
-        AgentConfig config = AgentConfig.builder()
-                .baseUrl(baseUrl)
-                .apiKey(AgentPrefs.apiKey(this))
-                .model(model)
-                .systemPrompt(AgentPrefs.systemPrompt(this))
-                .workingDir(workDir)
-                .extraDirs(extraDirs)
-                .extraBody(AgentProviders.reasoningBody(this, AgentProviders.active(this), model))
-                .contextWindow(prefs.getInt(AgentPrefs.CONTEXT_WINDOW_OVERRIDE, 0))
-                .compactThreshold(prefs.getBoolean(AgentPrefs.AUTO_COMPACT, true) ? AgentPrefs.COMPACT_THRESHOLD : 2.0)
-                .build();
-        sendPrompt(routine.prompt, null, config, conversation.id, MODE_ASK, 0, null, routine);
+        sendPrompt(routine.prompt, null, config, conversation.id, MODE_ASK, 0, null, routine, null);
     }
 
     private void sendPrompt(String prompt, List<String> images, AgentConfig config, String conversationId,
                             String permissionMode, int baseItems, Callback callback,
-                            com.termux.agent.core.routine.Routine routine) {
+                            com.termux.agent.core.routine.Routine routine, AgentRunLog continued) {
+        sendPrompt(prompt, images, config, conversationId, permissionMode, baseItems, callback, routine, continued, null);
+    }
+
+    private void sendPrompt(String prompt, List<String> images, AgentConfig config, String conversationId,
+                            String permissionMode, int baseItems, Callback callback,
+                            com.termux.agent.core.routine.Routine routine, AgentRunLog continued, String replyNote) {
         if (mDestroyed || TextUtils.isEmpty(prompt) || config == null) {
             return;
         }
@@ -742,7 +825,8 @@ public final class AgentService extends Service {
             if (old != null && old.running) {
                 return;
             }
-            run = new Run(id, baseItems);
+            run = new Run(id, continued != null ? continued : new AgentRunLog(baseItems));
+            run.replyNote = replyNote;
             if (routine != null) {
                 run.routineId = routine.id;
                 run.routineName = routine.name;
@@ -750,10 +834,12 @@ public final class AgentService extends Service {
             }
             mRuns.put(id, run);
         }
-        AgentRunLog.delete(this, id);
+        if (continued == null) {
+            AgentRunLog.delete(this, id);
+        }
         setPermissionMode(id, permissionMode);
         run.prompt = prompt;
-        if (routine == null) {
+        if (routine == null && replyNote == null) {
             cancelAlert(this);
         }
         startForegroundNotification(
@@ -855,6 +941,9 @@ public final class AgentService extends Service {
                         + " sent to the user as a notification. If the task leaves nothing worth telling them,"
                         + " that last message must be exactly "
                         + com.termux.agent.core.routine.Routine.STATUS_SILENT_REPLY + " and nothing else.)";
+            }
+            if (run.replyNote != null) {
+                prompt = prompt + "\n\n" + run.replyNote;
             }
             try {
                 String expanded = SkillLoader.expandCommand(prompt, skills);
@@ -1168,7 +1257,7 @@ public final class AgentService extends Service {
             run.log.save(this, run.id);
         }
         if (!stoppedByUser) {
-            if (!sUiVisible) {
+            if (!sUiVisible || AgentCar.connected()) {
                 String text = preview(run.reply);
                 if (TextUtils.isEmpty(text)) {
                     text = status;
@@ -1713,37 +1802,9 @@ public final class AgentService extends Service {
         if (mDestroyed) {
             return;
         }
-        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        if (nm == null) {
-            return;
-        }
-        Intent intent = new Intent(this, AgentActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra(EXTRA_CONVERSATION_ID, conversationId);
-        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            flags |= PendingIntent.FLAG_IMMUTABLE;
-        }
-        PendingIntent pendingIntent = PendingIntent.getActivity(this, 1, intent, flags);
-        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? new Notification.Builder(this, ALERT_CHANNEL_ID)
-                : new Notification.Builder(this);
-        builder.setContentTitle(title)
-                .setContentText(text)
-                .setStyle(new Notification.BigTextStyle().bigText(text))
-                .setSmallIcon(R.drawable.ic_service_notification)
-                .setContentIntent(pendingIntent)
-                .setAutoCancel(true)
-                .setPriority(Notification.PRIORITY_HIGH)
-                .setDefaults(Notification.DEFAULT_ALL)
-                .setCategory(Notification.CATEGORY_MESSAGE);
-        if (!TextUtils.isEmpty(conversation)) {
-            builder.setSubText(conversation.length() > 40 ? conversation.substring(0, 40) + "…" : conversation);
-        }
-        try {
-            nm.notify(ALERT_NOTIFICATION_ID, builder.build());
-        } catch (Exception ignored) {
-        }
+        // A plain reply speaks as the agent; anything else (a routine, an error, a request) under its own name.
+        String sender = getString(R.string.agent_notification_reply_title).equals(title) ? "" : title;
+        AgentCar.post(this, conversationId, sender, conversation, text, true);
     }
 
     private void runStartForeground() {
