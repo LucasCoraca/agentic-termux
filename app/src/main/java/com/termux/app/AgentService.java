@@ -1224,6 +1224,27 @@ public final class AgentService extends Service {
      * not have, so it is started with Termux's own glibc loader. The file is the one Anthropic
      * publishes, checked against its checksum and left as it is.
      */
+    /** Writes the command that starts it; run again by every build, so an older install gets the current one. */
+    private static final String CLAUDE_CODE_WRAPPER = ""
+                    + "LOADER=$(ls \"$PREFIX\"/glibc/lib/ld-linux-*.so.* | head -n 1)\n"
+                    + "DIR=\"$HOME/.agent/claude-code\"\n"
+                    + "rm -f \"$PREFIX/bin/claude\"\n"
+                    + "cat > \"$PREFIX/bin/claude\" <<WRAPPER\n"
+                    + "#!$PREFIX/bin/bash\n"
+                    + "# Runs Claude Code, as published, with Termux's glibc. Written by Agentic Termux.\n"
+                    + "unset LD_PRELOAD\n"
+                    + "export SHELL=\"$PREFIX/bin/bash\" DISABLE_AUTOUPDATER=1\n"
+                    + "# While the app runs, connections go through its tunnel, which looks names up the Android way.\n"
+                    + "if [ -r \"$DIR/proxy\" ]; then\n"
+                    + "  port=\\$(cat \"$DIR/proxy\")\n"
+                    + "  if (exec 3<>/dev/tcp/127.0.0.1/\\$port) 2>/dev/null; then\n"
+                    + "    export HTTPS_PROXY=\"http://127.0.0.1:\\$port\" https_proxy=\"http://127.0.0.1:\\$port\"\n"
+                    + "  fi\n"
+                    + "fi\n"
+                    + "exec \"$LOADER\" --library-path \"$PREFIX/glibc/lib\" \"$DIR/claude.bin\" \"\\$@\"\n"
+                    + "WRAPPER\n"
+                    + "chmod 700 \"$PREFIX/bin/claude\"\n";
+
     private static final String CLAUDE_CODE_INSTALL = ""
                     + "set -e\n"
                     + "export DEBIAN_FRONTEND=noninteractive\n"
@@ -1247,14 +1268,7 @@ public final class AgentService extends Service {
                     + "mv \"$DIR/claude.new\" \"$DIR/claude.bin\"\n"
                     + "npm uninstall -g @anthropic-ai/claude-code >/dev/null 2>&1 || true\n"
                     + "rm -f \"$PREFIX/bin/claude\"\n"
-                    + "cat > \"$PREFIX/bin/claude\" <<WRAPPER\n"
-                    + "#!$PREFIX/bin/sh\n"
-                    + "# Runs Claude Code, as published, with Termux's glibc. Written by Agentic Termux.\n"
-                    + "unset LD_PRELOAD\n"
-                    + "export SHELL=\"$PREFIX/bin/bash\" DISABLE_AUTOUPDATER=1\n"
-                    + "exec \"$LOADER\" --library-path \"$PREFIX/glibc/lib\" \"$DIR/claude.bin\" \"\\$@\"\n"
-                    + "WRAPPER\n"
-                    + "chmod 700 \"$PREFIX/bin/claude\"\n"
+                    + CLAUDE_CODE_WRAPPER
                     + "if claude --version; then exit 0; fi\n"
                     // Android stops some Linux programs it was not built for. The older Claude Code is
                     // plain JavaScript and runs anywhere Node does, but only knows the older models.
@@ -1305,6 +1319,9 @@ public final class AgentService extends Service {
                 throw new java.io.IOException(getString(R.string.agent_claude_code_setup_failed));
             }
         }
+        int tunnel = AgentClaudeProxy.start();
+        shell.run("if [ -x \"$HOME/.agent/claude-code/claude.bin\" ]; then\n" + CLAUDE_CODE_WRAPPER
+                + (tunnel > 0 ? "echo " + tunnel + " > \"$DIR/proxy\"\n" : "rm -f \"$DIR/proxy\"\n") + "fi", home, 20_000);
         com.termux.agent.core.tool.CommandResult status = shell.run("claude auth status 2>&1", home, 60_000);
         String said = status.stdout().replaceAll("\\s+", "");
         boolean signedOut = said.contains("\"loggedIn\":false") || said.toLowerCase(java.util.Locale.ROOT).contains("notloggedin");
