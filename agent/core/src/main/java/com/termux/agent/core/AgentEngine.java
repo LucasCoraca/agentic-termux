@@ -729,6 +729,37 @@ public final class AgentEngine {
         }
     }
 
+    /**
+     * Runs a tool for a caller other than this engine (Claude Code, through MCP), with the same
+     * handling of saved secrets: placeholders are filled in on the way in and the values are taken
+     * out of what comes back.
+     *
+     * @param context made by the caller; give it the secrets too
+     */
+    public static String runStandalone(Tool tool, ToolCall call, JsonObject args, ToolContext context,
+                                       com.termux.agent.core.tool.SecretStore secrets) {
+        if (secrets != null && fillsSecrets(call.name())
+                && !com.termux.agent.core.tool.Secrets.used(call.arguments()).isEmpty()) {
+            try {
+                if ("shell".equals(call.name()) && args.has("command") && args.get("command").isJsonPrimitive()) {
+                    JsonObject filled = args.deepCopy();
+                    filled.addProperty("command", com.termux.agent.core.tool.Secrets.resolveShell(
+                            args.get("command").getAsString(), secrets));
+                    args = filled;
+                } else {
+                    args = com.termux.agent.core.tool.Secrets.resolve(args, secrets);
+                }
+            } catch (IllegalArgumentException e) {
+                return "Error: " + e.getMessage();
+            }
+        }
+        try {
+            return hideSecrets(tool.execute(args, context), secrets);
+        } catch (Exception e) {
+            return hideSecrets("Error: " + e.getClass().getSimpleName() + ": " + e.getMessage(), secrets);
+        }
+    }
+
     static final String SECRET_HIDDEN_NOTE = "\n[A secret's value was in this result. It was used as given; it is"
             + " shown to you as its {{secret:NAME}} placeholder because you are never shown the value.]";
 

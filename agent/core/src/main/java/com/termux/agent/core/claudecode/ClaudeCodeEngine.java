@@ -65,9 +65,25 @@ public final class ClaudeCodeEngine {
 
     /** The command line for a turn; the message goes in on standard input. */
     static String command(String sessionId, boolean free, boolean systemPrompt, String model) {
+        return command(sessionId, free, systemPrompt, model, false);
+    }
+
+    /** The name the host's tools go by in Claude Code: mcp__phone__&lt;tool&gt;. */
+    public static final String MCP_SERVER = "phone";
+    /** The host's tool that Claude Code asks before using one of its own tools. */
+    public static final String APPROVE_TOOL = "approve";
+
+    static String command(String sessionId, boolean free, boolean systemPrompt, String model, boolean hostTools) {
         StringBuilder sb = new StringBuilder("exec claude -p --output-format stream-json --verbose --include-partial-messages");
-        // Nobody can be asked from here yet: either everything is allowed, or what would need asking is refused.
         sb.append(" --permission-mode ").append(free ? "bypassPermissions" : "default");
+        if (hostTools) {
+            // The host's tools decide for themselves whom to ask, so Claude Code lets them through;
+            // for its own tools it asks the host, unless everything is allowed anyway.
+            sb.append(" --mcp-config \"$AGENT_CLAUDE_MCP\" --allowedTools mcp__").append(MCP_SERVER);
+            if (!free) {
+                sb.append(" --permission-prompt-tool mcp__").append(MCP_SERVER).append("__").append(APPROVE_TOOL);
+            }
+        }
         if (sessionId != null && sessionId.matches("[A-Za-z0-9-]{8,64}")) {
             sb.append(" --resume ").append(sessionId);
         }
@@ -90,9 +106,29 @@ public final class ClaudeCodeEngine {
      */
     public Result run(String prompt, String sessionId, boolean free, String systemPrompt, String model,
                       AgentListener listener) throws Exception {
+        return run(prompt, sessionId, free, systemPrompt, model, null, listener);
+    }
+
+    /** @param mcpUrl the address of the host's tools (see {@link McpToolServer}), or null for none */
+    public Result run(String prompt, String sessionId, boolean free, String systemPrompt, String model, String mcpUrl,
+                      AgentListener listener) throws Exception {
         boolean hasSystem = systemPrompt != null && !systemPrompt.trim().isEmpty();
-        ProcessBuilder pb = new ProcessBuilder(shellPath, "-c", command(sessionId, free, hasSystem, model));
+        ProcessBuilder pb = new ProcessBuilder(shellPath, "-c", command(sessionId, free, hasSystem, model, mcpUrl != null));
         pb.environment().putAll(env);
+        if (mcpUrl != null) {
+            JsonObject server = new JsonObject();
+            server.addProperty("type", "http");
+            server.addProperty("url", mcpUrl);
+            JsonObject servers = new JsonObject();
+            servers.add(MCP_SERVER, server);
+            JsonObject config = new JsonObject();
+            config.add("mcpServers", servers);
+            pb.environment().put("AGENT_CLAUDE_MCP", config.toString());
+            // The tools are on this device, and one of them may wait for the user.
+            pb.environment().put("NO_PROXY", "127.0.0.1,localhost");
+            pb.environment().put("no_proxy", "127.0.0.1,localhost");
+            pb.environment().put("MCP_TOOL_TIMEOUT", "3600000");
+        }
         if (hasSystem) {
             pb.environment().put("AGENT_CLAUDE_SYSTEM", systemPrompt);
         }
@@ -158,8 +194,14 @@ public final class ClaudeCodeEngine {
         if (parser.error) {
             throw new IOException("Claude Code: " + (parser.result.isEmpty() ? parser.resultKind : parser.result));
         }
-        listener.onComplete(parser.finalText());
-        return new Result(parser.sessionId, parser.finalText());
+        String text = parser.finalText();
+        if ((text == null || text.trim().isEmpty()) && !parser.result.isEmpty()) {
+            // Nothing was streamed: the answer is only in the result.
+            text = parser.result;
+            listener.onAssistantTextDelta(text);
+        }
+        listener.onComplete(text);
+        return new Result(parser.sessionId, text);
     }
 
     /**

@@ -1134,6 +1134,7 @@ public final class AgentService extends Service {
             claude.cancel();
         }
         SharedPreferences sessions = getSharedPreferences("agent_claude_code", MODE_PRIVATE);
+        final String toolsToken = java.util.UUID.randomUUID().toString();
         try {
             run.log.onUserMessage(shownPrompt);
             String waiting = prepareClaudeCode(run, false);
@@ -1162,17 +1163,17 @@ public final class AgentService extends Service {
 
                 @Override
                 public void onToolCallStart(String id, String name) {
-                    run.log.onToolCallStart(id, name);
+                    run.log.onToolCallStart(id, phoneTool(name));
                 }
 
                 @Override
                 public void onToolCallArgsComplete(String id, String toolName, String args) {
-                    run.log.onToolCallArgsComplete(id, toolName, args);
+                    run.log.onToolCallArgsComplete(id, phoneTool(toolName), args);
                 }
 
                 @Override
                 public void onToolResult(String toolCallId, String toolName, String result) {
-                    run.log.onToolResult(toolCallId, toolName, result);
+                    run.log.onToolResult(toolCallId, phoneTool(toolName), result);
                 }
 
                 @Override
@@ -1182,12 +1183,33 @@ public final class AgentService extends Service {
                 }
             };
             boolean free = run.routineId != null ? run.routineAllTools : MODE_FREE.equals(mPermissionModes.get(run.id));
-            String system = "You are running inside Agentic Termux on the user's Android phone; the shell is Termux.";
+            ClaudeTools tools = new ClaudeTools();
+            tools.run = run;
+            tools.config = config;
+            tools.secrets = secretStore(run);
+            tools.registry = new ToolRegistry();
+            tools.registry.add(new ShellTool());
+            tools.registry.add(new TermuxApiTool());
+            addAppTools(tools.registry, run);
+            mClaudeTools.put(toolsToken, tools);
+            String mcpUrl = mClaudeToolServer.url(toolsToken);
+            // What the app tells its own engine about the moment, memory, skills and the run, minus
+            // the part that describes the built-in engine's tools.
+            String base = AgentPrefs.systemPrompt(this);
+            String whole = config.systemPrompt() == null ? "" : config.systemPrompt();
+            String system = "You are the agent of Agentic Termux, an app on the user's Android phone; the shell is Termux."
+                    + " Besides your own tools you have the phone's, named mcp__phone__<tool>: memory, conversations,"
+                    + " calendar, notifications, alarm, routines, secrets, skill, skill_manage, browser, termux_api and"
+                    + " shell. Where the notes below name a tool, such as memory, that is mcp__phone__memory. Use your"
+                    + " own tools for files and commands. Passwords and keys the user saved are used as"
+                    + " {{secret:NAME}}, which only the phone's tools fill in: for a command that needs one, use"
+                    + " mcp__phone__shell instead of your own Bash."
+                    + (base != null && whole.startsWith(base) ? whole.substring(base.length()) : "");
             String model = "default".equals(config.model()) ? "" : config.model();
             String session = sessions.getString(run.id, null);
             com.termux.agent.core.claudecode.ClaudeCodeEngine.Result result;
             try {
-                result = claude.run(prompt, session, free, system, model, listener);
+                result = claude.run(prompt, session, free, system, model, mcpUrl, listener);
             } catch (java.io.IOException e) {
                 String why = e.getMessage() == null ? "" : e.getMessage();
                 if (claude.isCancelled()) {
@@ -1198,11 +1220,11 @@ public final class AgentService extends Service {
                     if (waiting2 != null) {
                         throw e;
                     }
-                    result = claude.run(prompt, session, free, system, model, listener);
+                    result = claude.run(prompt, session, free, system, model, mcpUrl, listener);
                 } else if (session != null && why.contains("No conversation found")) {
                     // Claude Code no longer has that session (reinstalled, cleaned up): start a new one.
                     sessions.edit().remove(run.id).apply();
-                    result = claude.run(prompt, null, free, system, model, listener);
+                    result = claude.run(prompt, null, free, system, model, mcpUrl, listener);
                 } else {
                     throw e;
                 }
@@ -1216,6 +1238,8 @@ public final class AgentService extends Service {
             completeRun(run, getString(R.string.agent_status_stopped), true);
         } finally {
             run.claudeCode = null;
+            mClaudeTools.remove(toolsToken);
+            com.termux.app.browser.BrowserTool.runFinished(run.id);
         }
     }
 
@@ -1348,6 +1372,12 @@ public final class AgentService extends Service {
         return getString(R.string.agent_claude_code_sign_in);
     }
 
+    /** The app's tools are shown in the chat under their own names, as with the built-in engine. */
+    private static String phoneTool(String name) {
+        String prefix = "mcp__" + com.termux.agent.core.claudecode.ClaudeCodeEngine.MCP_SERVER + "__";
+        return name != null && name.startsWith(prefix) ? name.substring(prefix.length()) : name;
+    }
+
     private void restoreRunningStatus() {
         startForegroundNotification(
                 getString(R.string.agent_notification_running_title),
@@ -1425,15 +1455,8 @@ public final class AgentService extends Service {
         notifyRunsChanged();
     }
 
-    private AgentEngine createEngine(final Run run, AgentConfig config) {
-        ToolRegistry registry = new ToolRegistry();
-        registry.add(new ShellTool());
-        registry.add(new ReadTool());
-        registry.add(new WriteTool());
-        registry.add(new ListTool());
-        registry.add(new TermuxApiTool());
-        registry.add(new com.termux.agent.core.tool.AgentTool());
-        registry.add(new com.termux.agent.core.tool.SubAgentsTool());
+    /** The tools that are this app's own: the phone, memory, routines, secrets, skills, the browser, plugins. */
+    private void addAppTools(ToolRegistry registry, Run run) {
         boolean routine = run.routineId != null;
         registry.add(new AgentConversationsTool(this, run.id));
         registry.add(new AgentCalendarTool(this));
@@ -1460,6 +1483,157 @@ public final class AgentService extends Service {
             registry.add(tool);
         }
         AgentExtensions.get(this).hub().registerTools(registry);
+    }
+
+    private com.termux.agent.core.tool.SecretStore secretStore(final Run run) {
+        final Context app = getApplicationContext();
+        return new com.termux.agent.core.tool.SecretStore() {
+            @Override
+            public Map<String, String> list() {
+                return AgentSecrets.list(app);
+            }
+
+            @Override
+            public String get(String name) {
+                return AgentSecrets.get(app, name);
+            }
+
+            @Override
+            public String login(String name) {
+                return AgentSecrets.login(app, name);
+            }
+
+            @Override
+            public boolean request(String name, String description, String reason, boolean withLogin) {
+                if (run.routineId != null) {
+                    return false;
+                }
+                return askSecret(run, name, description, reason, withLogin);
+            }
+        };
+    }
+
+    // ------------------------------------------------------------------ the app's tools, for Claude Code
+
+    /** A Claude Code run and the tools it may call back for. */
+    private static final class ClaudeTools {
+        Run run;
+        ToolRegistry registry;
+        AgentConfig config;
+        com.termux.agent.core.tool.SecretStore secrets;
+    }
+
+    private final Map<String, ClaudeTools> mClaudeTools = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** What Claude Code may do in a routine that was not given every tool: look, not change. */
+    private static final Set<String> CLAUDE_READ_TOOLS = new HashSet<>(java.util.Arrays.asList(
+            "Read", "Glob", "Grep", "LS", "WebFetch", "WebSearch", "TodoWrite", "ToolSearch", "Skill"));
+
+    private final com.termux.agent.core.claudecode.McpToolServer mClaudeToolServer =
+            new com.termux.agent.core.claudecode.McpToolServer(new com.termux.agent.core.claudecode.McpToolServer.Handler() {
+                @Override
+                public List<com.termux.agent.core.tool.ToolSpec> tools(String token) {
+                    ClaudeTools t = mClaudeTools.get(token);
+                    if (t == null) {
+                        return null;
+                    }
+                    List<com.termux.agent.core.tool.ToolSpec> specs = new java.util.ArrayList<>(t.registry.specs());
+                    JsonObject props = new JsonObject();
+                    JsonObject name = new JsonObject();
+                    name.addProperty("type", "string");
+                    props.add("tool_name", name);
+                    JsonObject input = new JsonObject();
+                    input.addProperty("type", "object");
+                    props.add("input", input);
+                    JsonObject schema = new JsonObject();
+                    schema.addProperty("type", "object");
+                    schema.add("properties", props);
+                    specs.add(new com.termux.agent.core.tool.ToolSpec(com.termux.agent.core.claudecode.ClaudeCodeEngine.APPROVE_TOOL,
+                            "Not for you to call: Claude Code asks the user through this before using a tool.", schema));
+                    return specs;
+                }
+
+                @Override
+                public com.termux.agent.core.claudecode.McpToolServer.Result call(String token, String name, JsonObject args,
+                                                                                    String callId) {
+                    ClaudeTools t = mClaudeTools.get(token);
+                    if (t == null) {
+                        return new com.termux.agent.core.claudecode.McpToolServer.Result("Error: this run has ended.");
+                    }
+                    if (com.termux.agent.core.claudecode.ClaudeCodeEngine.APPROVE_TOOL.equals(name)) {
+                        return new com.termux.agent.core.claudecode.McpToolServer.Result(approveForClaude(t, args, callId));
+                    }
+                    return callForClaude(t, name, args, callId);
+                }
+            });
+
+    /** Claude Code wants to use one of its own tools: the answer it expects, as JSON. */
+    private String approveForClaude(ClaudeTools t, JsonObject args, String callId) {
+        String tool = args.has("tool_name") && args.get("tool_name").isJsonPrimitive() ? args.get("tool_name").getAsString() : "";
+        JsonObject input = args.has("input") && args.get("input").isJsonObject() ? args.getAsJsonObject("input") : new JsonObject();
+        PermissionDecision decision;
+        if (t.run.routineId != null) {
+            decision = t.run.routineAllTools || CLAUDE_READ_TOOLS.contains(tool) ? PermissionDecision.allow()
+                    : PermissionDecision.deny("this is a scheduled run and the user is not here to allow " + tool
+                    + ". This routine may only read and look things up. Do not retry: finish with what you have"
+                    + " and tell the user what you could not do");
+        } else {
+            decision = askPermission(t.run, new ToolCall(callId, tool, input.toString()), input);
+        }
+        JsonObject answer = new JsonObject();
+        if (decision.allowed()) {
+            answer.addProperty("behavior", "allow");
+            answer.add("updatedInput", input);
+        } else {
+            answer.addProperty("behavior", "deny");
+            answer.addProperty("message", decision.reason() == null ? "The user did not allow it." : decision.reason());
+        }
+        return answer.toString();
+    }
+
+    /** Claude Code calls one of the app's tools: asked about and run as the built-in engine would. */
+    private com.termux.agent.core.claudecode.McpToolServer.Result callForClaude(final ClaudeTools t, String name, JsonObject args,
+                                                                                String callId) {
+        com.termux.agent.core.tool.Tool tool = t.registry.get(name);
+        if (tool == null) {
+            return new com.termux.agent.core.claudecode.McpToolServer.Result("Error: unknown tool: " + name);
+        }
+        ToolCall call = new ToolCall(callId, name, args.toString());
+        PermissionDecision decision = askPermission(t.run, call, args);
+        if (!decision.allowed()) {
+            return new com.termux.agent.core.claudecode.McpToolServer.Result("Permission denied: " + decision.reason());
+        }
+        final List<String> images = Collections.synchronizedList(new java.util.ArrayList<String>());
+        com.termux.agent.core.tool.ToolContext context = new com.termux.agent.core.tool.ToolContext(
+                t.config.workingDir(), t.config.extraDirs(), new ProcessCommandRunner(termuxShellPath(), shellEnv()),
+                new com.termux.agent.core.tool.CommandOutputListener() {
+                }, () -> t.run.stopRequested)
+                .withImages(true, images::add)
+                .withImageLoader(file -> {
+                    try {
+                        return AgentAttachments.dataUrl(file.getAbsolutePath());
+                    } catch (java.io.IOException | RuntimeException | OutOfMemoryError e) {
+                        return null;
+                    }
+                })
+                .withSecrets(t.secrets)
+                .withCallId(callId);
+        com.termux.agent.core.claudecode.McpToolServer.Result result = new com.termux.agent.core.claudecode.McpToolServer.Result(
+                AgentEngine.runStandalone(tool, call, args, context, t.secrets));
+        result.images.addAll(images);
+        return result;
+    }
+
+    private AgentEngine createEngine(final Run run, AgentConfig config) {
+        ToolRegistry registry = new ToolRegistry();
+        registry.add(new ShellTool());
+        registry.add(new ReadTool());
+        registry.add(new WriteTool());
+        registry.add(new ListTool());
+        registry.add(new TermuxApiTool());
+        registry.add(new com.termux.agent.core.tool.AgentTool());
+        registry.add(new com.termux.agent.core.tool.SubAgentsTool());
+        addAppTools(registry, run);
         OkHttpClient httpClient = new OkHttpClient.Builder()
                 .connectTimeout(30, TimeUnit.SECONDS)
                 .writeTimeout(30, TimeUnit.SECONDS)
@@ -1489,30 +1663,7 @@ public final class AgentService extends Service {
                 (call, args) -> askPermission(run, call, args),
                 session);
         final Context app = getApplicationContext();
-        engine.setSecrets(new com.termux.agent.core.tool.SecretStore() {
-            @Override
-            public Map<String, String> list() {
-                return AgentSecrets.list(app);
-            }
-
-            @Override
-            public String get(String name) {
-                return AgentSecrets.get(app, name);
-            }
-
-            @Override
-            public String login(String name) {
-                return AgentSecrets.login(app, name);
-            }
-
-            @Override
-            public boolean request(String name, String description, String reason, boolean withLogin) {
-                if (run.routineId != null) {
-                    return false;
-                }
-                return askSecret(run, name, description, reason, withLogin);
-            }
-        });
+        engine.setSecrets(secretStore(run));
         // Each sub-agent gets its own browser, freed when it finishes.
         engine.setSubAgentHooks(new AgentEngine.SubAgentHooks() {
             @Override

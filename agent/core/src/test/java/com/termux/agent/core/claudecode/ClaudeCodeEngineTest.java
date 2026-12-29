@@ -128,6 +128,63 @@ class ClaudeCodeEngineTest {
         assertTrue(ClaudeCodeEngine.models("/bin/sh", none, 10_000).isEmpty());
     }
 
+    @Test
+    void hostToolsAreOfferedOverMcp() throws Exception {
+        com.google.gson.JsonObject schema = com.google.gson.JsonParser.parseString(
+                "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}").getAsJsonObject();
+        List<com.termux.agent.core.tool.ToolSpec> specs = new ArrayList<>();
+        specs.add(new com.termux.agent.core.tool.ToolSpec("echo", "Says it back.", schema));
+        McpToolServer server = new McpToolServer(new McpToolServer.Handler() {
+            @Override
+            public List<com.termux.agent.core.tool.ToolSpec> tools(String token) {
+                return "secret-token".equals(token) ? specs : null;
+            }
+
+            @Override
+            public McpToolServer.Result call(String token, String name, com.google.gson.JsonObject args, String callId) {
+                McpToolServer.Result r = new McpToolServer.Result(name + ":" + args.get("text").getAsString());
+                r.images.add("data:image/png;base64,AAAA");
+                return r;
+            }
+        });
+        try {
+            String url = server.url("secret-token");
+            assertTrue(post(url, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}")
+                    .contains("\"protocolVersion\":\"2025-06-18\""));
+            assertEquals("202", post(url, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"));
+            assertTrue(post(url, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}").contains("\"name\":\"echo\""));
+            String called = post(url, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hi\"}}}");
+            assertTrue(called.contains("\"text\":\"echo:hi\""), called);
+            assertTrue(called.contains("\"mimeType\":\"image/png\""), called);
+            // Without the run's token there is nothing here.
+            assertEquals("404", post(url.replace("secret-token", "guess"), "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/list\"}"));
+        } finally {
+            server.stop();
+        }
+        String c = ClaudeCodeEngine.command(null, false, false, "", true);
+        assertTrue(c.contains("--mcp-config \"$AGENT_CLAUDE_MCP\" --allowedTools mcp__phone --permission-prompt-tool mcp__phone__approve"), c);
+        assertFalse(ClaudeCodeEngine.command(null, true, false, "", true).contains("--permission-prompt-tool"));
+    }
+
+    private static String post(String url, String body) throws IOException {
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+        c.setRequestMethod("POST");
+        c.setDoOutput(true);
+        c.setRequestProperty("Content-Type", "application/json");
+        c.getOutputStream().write(body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        if (c.getResponseCode() != 200) {
+            return String.valueOf(c.getResponseCode());
+        }
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        byte[] buffer = new byte[4096];
+        try (java.io.InputStream in = c.getInputStream()) {
+            for (int n; (n = in.read(buffer)) >= 0; ) {
+                out.write(buffer, 0, n);
+            }
+        }
+        return new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+    }
+
     private static Map<String, String> fakeClaude(File dir, String script) throws IOException {
         File bin = new File(dir, "claude");
         try (FileWriter w = new FileWriter(bin)) {
