@@ -189,6 +189,8 @@ public final class AgentService extends Service {
         /** Messages the user sent before the engine existed. */
         final java.util.Queue<String> earlySteer = new java.util.concurrent.ConcurrentLinkedQueue<>();
         volatile AgentEngine engine;
+        /** Set instead of {@link #engine} while Claude Code runs the turn. */
+        volatile com.termux.agent.core.claudecode.ClaudeCodeEngine claudeCode;
         volatile boolean running = true;
         volatile boolean stopRequested;
         volatile String prompt = "";
@@ -239,9 +241,10 @@ public final class AgentService extends Service {
 
     public static void setUiVisible(Context context, boolean visible) {
         sUiVisible = visible;
-        if (visible) {
+        if (visible && !AgentCar.connected()) {
+            // In a car the conversation stays up: the screen being looked at is the car's.
             cancelAlert(context);
-        } else {
+        } else if (!visible) {
             // A request that was raised while the UI was showing needs an alert now.
             AgentService service = sInstance;
             if (service != null) {
@@ -584,8 +587,8 @@ public final class AgentService extends Service {
      */
     public boolean steer(String conversationId, String text) {
         Run run = mRuns.get(conversationId == null ? "" : conversationId);
-        if (run == null || !run.running || TextUtils.isEmpty(text)) {
-            return false;
+        if (run == null || !run.running || TextUtils.isEmpty(text) || run.claudeCode != null) {
+            return false; // Claude Code takes one message a turn.
         }
         AgentEngine engine = run.engine;
         if (engine != null) {
@@ -629,6 +632,10 @@ public final class AgentService extends Service {
         AgentEngine engine = run.engine;
         if (engine != null) {
             engine.cancel();
+        }
+        com.termux.agent.core.claudecode.ClaudeCodeEngine claudeCode = run.claudeCode;
+        if (claudeCode != null) {
+            claudeCode.cancel();
         }
         PermissionCallback pending;
         SecretCallback pendingSecret;
@@ -958,6 +965,15 @@ public final class AgentService extends Service {
             }
         }
         run.skills = skills;
+        if (AgentProviders.isClaudeCode(config.baseUrl())) {
+            if (compactOnly) {
+                run.log.onError("Error: Claude Code looks after its own context; there is nothing to compact here.");
+                completeRun(run, getString(R.string.agent_status_stopped), true);
+            } else {
+                runClaudeCode(run, shownPrompt, prompt, config);
+            }
+            return;
+        }
         if (config.contextWindow() <= 0) {
             // Unknown window (no override, nothing cached yet): ask the server once.
             int detected = AgentContextWindows.detect(this, config.baseUrl(), config.apiKey(), config.model());
@@ -1196,6 +1212,262 @@ public final class AgentService extends Service {
         }
     }
 
+    /**
+     * A turn run by Claude Code, as the user installed it in Termux and signed in to it, instead
+     * of the built-in engine. It brings its own tools; the app's own are not offered to it yet.
+     */
+    private void runClaudeCode(final Run run, String shownPrompt, String prompt, AgentConfig config) {
+        final com.termux.agent.core.claudecode.ClaudeCodeEngine claude =
+                new com.termux.agent.core.claudecode.ClaudeCodeEngine(termuxShellPath(), shellEnv(), config.workingDir());
+        run.claudeCode = claude;
+        if (run.stopRequested) {
+            claude.cancel();
+        }
+        SharedPreferences sessions = getSharedPreferences("agent_claude_code", MODE_PRIVATE);
+        final String toolsToken = java.util.UUID.randomUUID().toString();
+        try {
+            run.log.onUserMessage(shownPrompt);
+            String waiting = prepareClaudeCode(run, false);
+            if (waiting != null) {
+                run.log.onAssistantTextDelta(waiting);
+                run.reply = waiting;
+                run.log.onComplete(waiting);
+                completeRun(run, getString(R.string.agent_status_done), false);
+                return;
+            }
+            AgentListener listener = new AgentListener() {
+                @Override
+                public void onStep(int step) {
+                    run.log.onStep(step);
+                }
+
+                @Override
+                public void onAssistantTextDelta(String delta) {
+                    run.log.onAssistantTextDelta(delta);
+                }
+
+                @Override
+                public void onReasoningDelta(String delta) {
+                    run.log.onReasoningDelta(delta);
+                }
+
+                @Override
+                public void onToolCallStart(String id, String name) {
+                    run.log.onToolCallStart(id, phoneTool(name));
+                }
+
+                @Override
+                public void onToolCallArgsComplete(String id, String toolName, String args) {
+                    run.log.onToolCallArgsComplete(id, phoneTool(toolName), args);
+                }
+
+                @Override
+                public void onToolResult(String toolCallId, String toolName, String result) {
+                    run.log.onToolResult(toolCallId, phoneTool(toolName), result);
+                }
+
+                @Override
+                public void onComplete(String finalContent) {
+                    run.reply = finalContent == null ? "" : finalContent;
+                    run.log.onComplete(finalContent);
+                }
+            };
+            boolean free = run.routineId != null ? run.routineAllTools : MODE_FREE.equals(mPermissionModes.get(run.id));
+            ClaudeTools tools = new ClaudeTools();
+            tools.run = run;
+            tools.config = config;
+            tools.secrets = secretStore(run);
+            tools.registry = new ToolRegistry();
+            tools.registry.add(new ShellTool());
+            tools.registry.add(new TermuxApiTool());
+            addAppTools(tools.registry, run);
+            mClaudeTools.put(toolsToken, tools);
+            String mcpUrl = mClaudeToolServer.url(toolsToken);
+            // What the app tells its own engine about the moment, memory, skills and the run, minus
+            // the part that describes the built-in engine's tools.
+            String base = AgentPrefs.systemPrompt(this);
+            String whole = config.systemPrompt() == null ? "" : config.systemPrompt();
+            String system = "You are the agent of Agentic Termux, an app on the user's Android phone; the shell is Termux."
+                    + " Besides your own tools you have the phone's, named mcp__phone__<tool>: memory, conversations,"
+                    + " calendar, notifications, alarm, routines, secrets, skill, skill_manage, browser, termux_api and"
+                    + " shell. Where the notes below name a tool, such as memory, that is mcp__phone__memory. Use your"
+                    + " own tools for files and commands. Passwords and keys the user saved are used as"
+                    + " {{secret:NAME}}, which only the phone's tools fill in: for a command that needs one, use"
+                    + " mcp__phone__shell instead of your own Bash."
+                    + (base != null && whole.startsWith(base) ? whole.substring(base.length()) : "");
+            String model = "default".equals(config.model()) ? "" : config.model();
+            String session = sessions.getString(run.id, null);
+            com.termux.agent.core.claudecode.ClaudeCodeEngine.Result result;
+            try {
+                result = claude.run(prompt, session, free, system, model, mcpUrl, listener);
+            } catch (java.io.IOException e) {
+                String why = e.getMessage() == null ? "" : e.getMessage();
+                if (claude.isCancelled()) {
+                    throw e;
+                } else if (why.contains("claude_code_version_too_old") || why.contains("or newer is required")) {
+                    // The model needs a newer Claude Code than the one installed: fetch it and ask again.
+                    String waiting2 = prepareClaudeCode(run, true);
+                    if (waiting2 != null) {
+                        throw e;
+                    }
+                    result = claude.run(prompt, session, free, system, model, mcpUrl, listener);
+                } else if (session != null && why.contains("No conversation found")) {
+                    // Claude Code no longer has that session (reinstalled, cleaned up): start a new one.
+                    sessions.edit().remove(run.id).apply();
+                    result = claude.run(prompt, null, free, system, model, mcpUrl, listener);
+                } else {
+                    throw e;
+                }
+            }
+            if (result.sessionId != null) {
+                sessions.edit().putString(run.id, result.sessionId).apply();
+            }
+            completeRun(run, getString(claude.isCancelled() ? R.string.agent_status_stopped : R.string.agent_status_done), false);
+        } catch (Exception e) {
+            run.log.onError(errorMessage(e));
+            completeRun(run, getString(R.string.agent_status_stopped), true);
+        } finally {
+            run.claudeCode = null;
+            mClaudeTools.remove(toolsToken);
+            com.termux.app.browser.BrowserTool.runFinished(run.id);
+        }
+    }
+
+    /**
+     * Installs the current Claude Code in Termux. Its Linux build needs glibc, which Android does
+     * not have, so it is started with Termux's own glibc loader. The file is the one Anthropic
+     * publishes, checked against its checksum and left as it is.
+     */
+    /** Writes the command that starts it; run again by every build, so an older install gets the current one. */
+    private static final String CLAUDE_CODE_WRAPPER = ""
+                    + "LOADER=$(ls \"$PREFIX\"/glibc/lib/ld-linux-*.so.* | head -n 1)\n"
+                    + "DIR=\"$HOME/.agent/claude-code\"\n"
+                    + "rm -f \"$PREFIX/bin/claude\"\n"
+                    + "cat > \"$PREFIX/bin/claude\" <<WRAPPER\n"
+                    + "#!$PREFIX/bin/bash\n"
+                    + "# Runs Claude Code, as published, with Termux's glibc. Written by Agentic Termux.\n"
+                    + "unset LD_PRELOAD\n"
+                    + "export SHELL=\"$PREFIX/bin/bash\" DISABLE_AUTOUPDATER=1\n"
+                    + "# While the app runs, connections go through its tunnel, which looks names up the Android way.\n"
+                    + "if [ -r \"$DIR/proxy\" ]; then\n"
+                    + "  port=\\$(cat \"$DIR/proxy\")\n"
+                    + "  if (exec 3<>/dev/tcp/127.0.0.1/\\$port) 2>/dev/null; then\n"
+                    + "    export HTTPS_PROXY=\"http://127.0.0.1:\\$port\" https_proxy=\"http://127.0.0.1:\\$port\"\n"
+                    + "  fi\n"
+                    + "fi\n"
+                    + "exec \"$LOADER\" --library-path \"$PREFIX/glibc/lib\" \"$DIR/claude.bin\" \"\\$@\"\n"
+                    + "WRAPPER\n"
+                    + "chmod 700 \"$PREFIX/bin/claude\"\n";
+
+    private static final String CLAUDE_CODE_INSTALL = ""
+                    + "set -e\n"
+                    + "export DEBIAN_FRONTEND=noninteractive\n"
+                    + "BASE=https://downloads.claude.ai/claude-code-releases\n"
+                    + "DIR=\"$HOME/.agent/claude-code\"\n"
+                    + "case \"$(uname -m)\" in aarch64|arm64) ARCH=arm64 ;; x86_64) ARCH=x64 ;; *) echo \"Claude Code has no build for $(uname -m).\"; exit 1 ;; esac\n"
+                    + "echo \"Installing the glibc libraries Claude Code needs...\"\n"
+                    + "pkg install -y -o Dpkg::Options::=--force-confold glibc-repo\n"
+                    + "pkg install -y -o Dpkg::Options::=--force-confold glibc-runner curl\n"
+                    + "LOADER=$(ls \"$PREFIX\"/glibc/lib/ld-linux-*.so.* | head -n 1)\n"
+                    + "[ -x \"$LOADER\" ] || { echo \"The glibc loader is missing.\"; exit 1; }\n"
+                    + "VERSION=$(curl -fsSL \"$BASE/latest\")\n"
+                    + "case \"$VERSION\" in [0-9]*.[0-9]*.[0-9]*) ;; *) echo \"Could not find the current Claude Code version.\"; exit 1 ;; esac\n"
+                    + "SUM=$(curl -fsSL \"$BASE/$VERSION/manifest.json\" | tr -d '\\n ' | grep -o \"\\\"linux-$ARCH\\\":{[^{}]*\" | grep -o '\"checksum\":\"[a-f0-9]*' | cut -d'\"' -f4)\n"
+                    + "[ ${#SUM} -eq 64 ] || { echo \"Could not read the checksum of Claude Code $VERSION.\"; exit 1; }\n"
+                    + "mkdir -p \"$DIR\"\n"
+                    + "echo \"Downloading Claude Code $VERSION (linux-$ARCH)...\"\n"
+                    + "curl -fL --progress-bar -o \"$DIR/claude.new\" \"$BASE/$VERSION/linux-$ARCH/claude\"\n"
+                    + "[ \"$(sha256sum \"$DIR/claude.new\" | cut -c1-64)\" = \"$SUM\" ] || { rm -f \"$DIR/claude.new\"; echo \"The download does not match its checksum.\"; exit 1; }\n"
+                    + "chmod 700 \"$DIR/claude.new\"\n"
+                    + "mv \"$DIR/claude.new\" \"$DIR/claude.bin\"\n"
+                    + "npm uninstall -g @anthropic-ai/claude-code >/dev/null 2>&1 || true\n"
+                    + "rm -f \"$PREFIX/bin/claude\"\n"
+                    + CLAUDE_CODE_WRAPPER
+                    + "if claude --version; then exit 0; fi\n"
+                    // Android stops some Linux programs it was not built for. The older Claude Code is
+                    // plain JavaScript and runs anywhere Node does, but only knows the older models.
+                    + "echo \"Claude Code $VERSION does not start on this device. Installing the older 2.1.112 instead; it only has the older models.\"\n"
+                    + "rm -f \"$PREFIX/bin/claude\" \"$DIR/claude.bin\"\n"
+                    + "node --version >/dev/null 2>&1 || { pkg upgrade -y -o Dpkg::Options::=--force-confold; pkg install -y -o Dpkg::Options::=--force-confold nodejs; }\n"
+                    + "npm install -g @anthropic-ai/claude-code@2.1.112\n"
+                    + "claude --version\n";
+
+    /**
+     * Gets Claude Code ready by itself: installs it in Termux when it is missing, and opens its
+     * sign-in in a terminal when nobody is signed in. Signing in is Claude Code's own doing, in
+     * its own screen; the app does not see it.
+     *
+     * @param update true to fetch the current version even when one is installed
+     * @return null when it is ready, else what to tell the user instead of an answer
+     */
+    private String prepareClaudeCode(final Run run, boolean update) throws Exception {
+        ProcessCommandRunner shell = new ProcessCommandRunner(termuxShellPath(), shellEnv());
+        java.util.function.BooleanSupplier stopped = () -> run.stopRequested;
+        String home = AgentPrefs.defaultWorkDir(this);
+        if (update || shell.run("command -v claude >/dev/null 2>&1", home, 20_000).exitCode() != 0) {
+            final String id = "claude-code-setup-" + System.currentTimeMillis();
+            final String name = "claude_code_setup";
+            run.log.onToolCallStart(id, name);
+            JsonObject args = new JsonObject();
+            args.addProperty("command", update ? "Update Claude Code" : "Install Claude Code");
+            run.log.onToolCallArgsComplete(id, name, args.toString());
+            com.termux.agent.core.tool.CommandResult result = shell.run(CLAUDE_CODE_INSTALL, home, 30 * 60_000,
+                    new com.termux.agent.core.tool.CommandOutputListener() {
+                        @Override
+                        public void onOutput(String delta) {
+                            run.log.onCommandOutput(id, name, delta);
+                        }
+
+                        @Override
+                        public void onError(String delta) {
+                            run.log.onCommandErrorOutput(id, name, delta);
+                        }
+                    }, stopped);
+            String[] lines = result.stdout().trim().split("\n");
+            run.log.onToolResult(id, name, result.exitCode() == 0 ? "Installed Claude Code " + lines[lines.length - 1].trim()
+                    : "Exit " + result.exitCode() + ": " + lines[lines.length - 1].trim());
+            if (run.stopRequested) {
+                return getString(R.string.agent_claude_code_setup_stopped);
+            }
+            if (result.exitCode() != 0) {
+                throw new java.io.IOException(getString(R.string.agent_claude_code_setup_failed));
+            }
+        }
+        int tunnel = AgentClaudeProxy.start();
+        shell.run("if [ -x \"$HOME/.agent/claude-code/claude.bin\" ]; then\n" + CLAUDE_CODE_WRAPPER
+                + (tunnel > 0 ? "echo " + tunnel + " > \"$DIR/proxy\"\n" : "rm -f \"$DIR/proxy\"\n") + "fi", home, 20_000);
+        com.termux.agent.core.tool.CommandResult status = shell.run("claude auth status 2>&1", home, 60_000);
+        String said = status.stdout().replaceAll("\\s+", "");
+        boolean signedOut = said.contains("\"loggedIn\":false") || said.toLowerCase(java.util.Locale.ROOT).contains("notloggedin");
+        if (!signedOut) {
+            return null; // Signed in, or this version cannot say: the run itself will tell.
+        }
+        try {
+            String bash = com.termux.shared.termux.TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH + "/bash";
+            Intent open = new Intent(com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE.ACTION_SERVICE_EXECUTE,
+                    android.net.Uri.fromFile(new java.io.File(bash)));
+            open.setClass(this, TermuxService.class);
+            open.putExtra(com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE.EXTRA_ARGUMENTS, new String[] {"-c",
+                    // The older one is a script for Node, which this terminal cannot start by its first line.
+                    "if [ -x \"$HOME/.agent/claude-code/claude.bin\" ]; then claude auth login;"
+                            + " else node \"$(command -v claude)\" auth login; fi; echo; echo 'When you are signed in, go back to the agent and send your message again.'; exec bash"});
+            open.putExtra(com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE.EXTRA_RUNNER, "terminal-session");
+            open.putExtra(com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE.EXTRA_SESSION_ACTION, "0");
+            open.putExtra(com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE.EXTRA_SHELL_NAME, "claude login");
+            androidx.core.content.ContextCompat.startForegroundService(this, open);
+        } catch (RuntimeException e) {
+            android.util.Log.w("AgentService", "sign-in terminal not opened", e);
+            return getString(R.string.agent_claude_code_sign_in_manual);
+        }
+        return getString(R.string.agent_claude_code_sign_in);
+    }
+
+    /** The app's tools are shown in the chat under their own names, as with the built-in engine. */
+    private static String phoneTool(String name) {
+        String prefix = "mcp__" + com.termux.agent.core.claudecode.ClaudeCodeEngine.MCP_SERVER + "__";
+        return name != null && name.startsWith(prefix) ? name.substring(prefix.length()) : name;
+    }
+
     private void restoreRunningStatus() {
         startForegroundNotification(
                 getString(R.string.agent_notification_running_title),
@@ -1273,15 +1545,8 @@ public final class AgentService extends Service {
         notifyRunsChanged();
     }
 
-    private AgentEngine createEngine(final Run run, AgentConfig config) {
-        ToolRegistry registry = new ToolRegistry();
-        registry.add(new ShellTool());
-        registry.add(new ReadTool());
-        registry.add(new WriteTool());
-        registry.add(new ListTool());
-        registry.add(new TermuxApiTool());
-        registry.add(new com.termux.agent.core.tool.AgentTool());
-        registry.add(new com.termux.agent.core.tool.SubAgentsTool());
+    /** The tools that are this app's own: the phone, memory, routines, secrets, skills, the browser, plugins. */
+    private void addAppTools(ToolRegistry registry, Run run) {
         boolean routine = run.routineId != null;
         registry.add(new AgentConversationsTool(this, run.id));
         registry.add(new AgentCalendarTool(this));
@@ -1308,6 +1573,157 @@ public final class AgentService extends Service {
             registry.add(tool);
         }
         AgentExtensions.get(this).hub().registerTools(registry);
+    }
+
+    private com.termux.agent.core.tool.SecretStore secretStore(final Run run) {
+        final Context app = getApplicationContext();
+        return new com.termux.agent.core.tool.SecretStore() {
+            @Override
+            public Map<String, String> list() {
+                return AgentSecrets.list(app);
+            }
+
+            @Override
+            public String get(String name) {
+                return AgentSecrets.get(app, name);
+            }
+
+            @Override
+            public String login(String name) {
+                return AgentSecrets.login(app, name);
+            }
+
+            @Override
+            public boolean request(String name, String description, String reason, boolean withLogin) {
+                if (run.routineId != null) {
+                    return false;
+                }
+                return askSecret(run, name, description, reason, withLogin);
+            }
+        };
+    }
+
+    // ------------------------------------------------------------------ the app's tools, for Claude Code
+
+    /** A Claude Code run and the tools it may call back for. */
+    private static final class ClaudeTools {
+        Run run;
+        ToolRegistry registry;
+        AgentConfig config;
+        com.termux.agent.core.tool.SecretStore secrets;
+    }
+
+    private final Map<String, ClaudeTools> mClaudeTools = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** What Claude Code may do in a routine that was not given every tool: look, not change. */
+    private static final Set<String> CLAUDE_READ_TOOLS = new HashSet<>(java.util.Arrays.asList(
+            "Read", "Glob", "Grep", "LS", "WebFetch", "WebSearch", "TodoWrite", "ToolSearch", "Skill"));
+
+    private final com.termux.agent.core.claudecode.McpToolServer mClaudeToolServer =
+            new com.termux.agent.core.claudecode.McpToolServer(new com.termux.agent.core.claudecode.McpToolServer.Handler() {
+                @Override
+                public List<com.termux.agent.core.tool.ToolSpec> tools(String token) {
+                    ClaudeTools t = mClaudeTools.get(token);
+                    if (t == null) {
+                        return null;
+                    }
+                    List<com.termux.agent.core.tool.ToolSpec> specs = new java.util.ArrayList<>(t.registry.specs());
+                    JsonObject props = new JsonObject();
+                    JsonObject name = new JsonObject();
+                    name.addProperty("type", "string");
+                    props.add("tool_name", name);
+                    JsonObject input = new JsonObject();
+                    input.addProperty("type", "object");
+                    props.add("input", input);
+                    JsonObject schema = new JsonObject();
+                    schema.addProperty("type", "object");
+                    schema.add("properties", props);
+                    specs.add(new com.termux.agent.core.tool.ToolSpec(com.termux.agent.core.claudecode.ClaudeCodeEngine.APPROVE_TOOL,
+                            "Not for you to call: Claude Code asks the user through this before using a tool.", schema));
+                    return specs;
+                }
+
+                @Override
+                public com.termux.agent.core.claudecode.McpToolServer.Result call(String token, String name, JsonObject args,
+                                                                                    String callId) {
+                    ClaudeTools t = mClaudeTools.get(token);
+                    if (t == null) {
+                        return new com.termux.agent.core.claudecode.McpToolServer.Result("Error: this run has ended.");
+                    }
+                    if (com.termux.agent.core.claudecode.ClaudeCodeEngine.APPROVE_TOOL.equals(name)) {
+                        return new com.termux.agent.core.claudecode.McpToolServer.Result(approveForClaude(t, args, callId));
+                    }
+                    return callForClaude(t, name, args, callId);
+                }
+            });
+
+    /** Claude Code wants to use one of its own tools: the answer it expects, as JSON. */
+    private String approveForClaude(ClaudeTools t, JsonObject args, String callId) {
+        String tool = args.has("tool_name") && args.get("tool_name").isJsonPrimitive() ? args.get("tool_name").getAsString() : "";
+        JsonObject input = args.has("input") && args.get("input").isJsonObject() ? args.getAsJsonObject("input") : new JsonObject();
+        PermissionDecision decision;
+        if (t.run.routineId != null) {
+            decision = t.run.routineAllTools || CLAUDE_READ_TOOLS.contains(tool) ? PermissionDecision.allow()
+                    : PermissionDecision.deny("this is a scheduled run and the user is not here to allow " + tool
+                    + ". This routine may only read and look things up. Do not retry: finish with what you have"
+                    + " and tell the user what you could not do");
+        } else {
+            decision = askPermission(t.run, new ToolCall(callId, tool, input.toString()), input);
+        }
+        JsonObject answer = new JsonObject();
+        if (decision.allowed()) {
+            answer.addProperty("behavior", "allow");
+            answer.add("updatedInput", input);
+        } else {
+            answer.addProperty("behavior", "deny");
+            answer.addProperty("message", decision.reason() == null ? "The user did not allow it." : decision.reason());
+        }
+        return answer.toString();
+    }
+
+    /** Claude Code calls one of the app's tools: asked about and run as the built-in engine would. */
+    private com.termux.agent.core.claudecode.McpToolServer.Result callForClaude(final ClaudeTools t, String name, JsonObject args,
+                                                                                String callId) {
+        com.termux.agent.core.tool.Tool tool = t.registry.get(name);
+        if (tool == null) {
+            return new com.termux.agent.core.claudecode.McpToolServer.Result("Error: unknown tool: " + name);
+        }
+        ToolCall call = new ToolCall(callId, name, args.toString());
+        PermissionDecision decision = askPermission(t.run, call, args);
+        if (!decision.allowed()) {
+            return new com.termux.agent.core.claudecode.McpToolServer.Result("Permission denied: " + decision.reason());
+        }
+        final List<String> images = Collections.synchronizedList(new java.util.ArrayList<String>());
+        com.termux.agent.core.tool.ToolContext context = new com.termux.agent.core.tool.ToolContext(
+                t.config.workingDir(), t.config.extraDirs(), new ProcessCommandRunner(termuxShellPath(), shellEnv()),
+                new com.termux.agent.core.tool.CommandOutputListener() {
+                }, () -> t.run.stopRequested)
+                .withImages(true, images::add)
+                .withImageLoader(file -> {
+                    try {
+                        return AgentAttachments.dataUrl(file.getAbsolutePath());
+                    } catch (java.io.IOException | RuntimeException | OutOfMemoryError e) {
+                        return null;
+                    }
+                })
+                .withSecrets(t.secrets)
+                .withCallId(callId);
+        com.termux.agent.core.claudecode.McpToolServer.Result result = new com.termux.agent.core.claudecode.McpToolServer.Result(
+                AgentEngine.runStandalone(tool, call, args, context, t.secrets));
+        result.images.addAll(images);
+        return result;
+    }
+
+    private AgentEngine createEngine(final Run run, AgentConfig config) {
+        ToolRegistry registry = new ToolRegistry();
+        registry.add(new ShellTool());
+        registry.add(new ReadTool());
+        registry.add(new WriteTool());
+        registry.add(new ListTool());
+        registry.add(new TermuxApiTool());
+        registry.add(new com.termux.agent.core.tool.AgentTool());
+        registry.add(new com.termux.agent.core.tool.SubAgentsTool());
+        addAppTools(registry, run);
         OkHttpClient httpClient = new OkHttpClient.Builder()
                 .connectTimeout(30, TimeUnit.SECONDS)
                 .writeTimeout(30, TimeUnit.SECONDS)
@@ -1337,30 +1753,7 @@ public final class AgentService extends Service {
                 (call, args) -> askPermission(run, call, args),
                 session);
         final Context app = getApplicationContext();
-        engine.setSecrets(new com.termux.agent.core.tool.SecretStore() {
-            @Override
-            public Map<String, String> list() {
-                return AgentSecrets.list(app);
-            }
-
-            @Override
-            public String get(String name) {
-                return AgentSecrets.get(app, name);
-            }
-
-            @Override
-            public String login(String name) {
-                return AgentSecrets.login(app, name);
-            }
-
-            @Override
-            public boolean request(String name, String description, String reason, boolean withLogin) {
-                if (run.routineId != null) {
-                    return false;
-                }
-                return askSecret(run, name, description, reason, withLogin);
-            }
-        });
+        engine.setSecrets(secretStore(run));
         // Each sub-agent gets its own browser, freed when it finishes.
         engine.setSubAgentHooks(new AgentEngine.SubAgentHooks() {
             @Override

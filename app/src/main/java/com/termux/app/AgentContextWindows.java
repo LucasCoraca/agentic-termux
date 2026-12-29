@@ -47,6 +47,9 @@ public final class AgentContextWindows {
 
     /** Asks the server (blocking; call off the main thread) and caches the answer. */
     public static int detect(Context context, String baseUrl, String apiKey, String model) {
+        if (AgentProviders.isClaudeCode(baseUrl)) {
+            return 0; // Not a server to ask.
+        }
         ContextWindowDetector.Result result = new ContextWindowDetector(http()).detect(baseUrl, apiKey, model);
         if (result == null) {
             return 0;
@@ -81,6 +84,9 @@ public final class AgentContextWindows {
 
     /** Asks the server / models.dev (blocking) and caches a definite answer. */
     public static Boolean detectVision(Context context, String baseUrl, String apiKey, String model) {
+        if (AgentProviders.isClaudeCode(baseUrl)) {
+            return null; // Not a server to ask.
+        }
         Boolean b = new ContextWindowDetector(http()).detectVision(baseUrl, apiKey, model);
         if (b != null) {
             prefs(context).edit().putString(VISION_PREFIX + key(baseUrl, model), b.toString()).apply();
