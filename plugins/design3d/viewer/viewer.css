@@ -1,0 +1,55 @@
+:root { color-scheme: light dark; --bg: #f6f7f8; --panel: #fff; --ink: #1d2024; --soft: #636a73; --line: #dfe2e6; --accent: #2f6fde; --on-accent: #fff; --bad: #b3261e; --good: #1c7a43; }
+@media (prefers-color-scheme: dark) { :root { --bg: #1b1d20; --panel: #232629; --ink: #eceef0; --soft: #a2a9b1; --line: #373b40; --accent: #7aa7f7; --on-accent: #10203c; --bad: #ffb4ab; --good: #7fd6a0; } }
+* { box-sizing: border-box; } [hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; }
+body { display: flex; flex-direction: column; background: var(--bg); color: var(--ink); font: 15px/1.45 system-ui, sans-serif; overflow: hidden; }
+header { display: flex; align-items: center; gap: 16px; padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--line); }
+h1 { font-size: 16px; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+h2 { font-size: 14px; margin: 18px 0 6px; } h2:first-child { margin-top: 0; }
+nav { display: flex; gap: 4px; margin-left: auto; overflow-x: auto; }
+button, select, input, textarea { font: inherit; color: inherit; }
+select { min-height: 36px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 4px 8px; max-width: 100%; } .bar select { border: 0; min-height: 34px; }
+button { min-height: 36px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); cursor: pointer; white-space: nowrap; }
+button:hover { border-color: var(--soft); } button:disabled { opacity: .5; cursor: default; }
+button.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+nav button { border-color: transparent; } nav button[aria-selected=true], .bar button[aria-pressed=true] { background: var(--line); background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+main { flex: 1; display: flex; min-height: 0; }
+#stage { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; } #picture { position: relative; flex: 1; min-height: 0; overflow: hidden; } #canvas { width: 100%; height: 100%; display: block; touch-action: none; }
+#panel { width: 330px; overflow: auto; padding: 14px; background: var(--panel); border-left: 1px solid var(--line); }
+.bar { display: flex; gap: 6px; align-items: center; padding: 8px 10px; overflow-x: auto; } .bar > * { flex: none; }
+.bar label { display: flex; align-items: center; gap: 6px; padding: 0 10px; min-height: 36px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; } .bar input[type=range] { width: 90px; }
+#notice, #picked { position: absolute; left: 10px; right: 10px; top: 10px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; max-width: 520px; } #notice[hidden], #picked[hidden] { display: none; }
+#notice { pointer-events: none; } #notice.bad { border-color: var(--bad); }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.size { margin: 0 0 12px; } .size .top { display: flex; justify-content: space-between; gap: 8px; } .size input[type=range] { width: 100%; margin: 4px 0 0; } .size input[type=number] { width: 84px; text-align: right; border: 1px solid var(--line); border-radius: 6px; background: transparent; padding: 2px 6px; }
+input[type=range] { accent-color: var(--accent); }
+textarea { width: 100%; min-height: 60px; border: 1px solid var(--line); border-radius: 8px; background: transparent; padding: 8px; }
+#scenes { position: absolute; left: 0; right: 0; bottom: 0; } #scenes[hidden] { display: none; }
+.verdict { padding: 6px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; font-size: 15px; font-weight: 600; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; } .chips button { padding: 3px 10px; } button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.part { border-top: 1px solid var(--line); padding: 10px 0 2px; } .part h2 { margin: 0; } .part.gone { opacity: .6; }
+.load { border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin: 6px 0; } .load.on { border-color: var(--accent); } .load .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.fields { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 6px; } .fields input, #picked input[type=number] { width: 84px; } .field { min-height: 36px; border: 1px solid var(--line); border-radius: 8px; background: transparent; padding: 4px 8px; }
+label.line { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 8px 0; } label.line input { width: 84px; }
+.faded { opacity: .45; } summary { cursor: pointer; padding: 6px 0; } a.save { display: inline-flex; align-items: center; min-height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; color: inherit; text-decoration: none; }
+.soft { color: var(--soft); font-size: 13px; } .bad { color: var(--bad); } .good { color: var(--good); }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 0; } dt { color: var(--soft); } dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+ul, ol { padding-left: 20px; margin: 6px 0; } li { margin: 3px 0; } p { margin: 6px 0; }
+.scale { height: 10px; border-radius: 5px; background: linear-gradient(90deg, #2b50c8, #22a7b8, #4db45e, #e2c33a, #d2382c); margin: 8px 0 2px; } .ends { display: flex; justify-content: space-between; }
+@media (max-width: 720px) {
+    main { flex-direction: column; } #panel { width: auto; height: 42%; border-left: 0; border-top: 1px solid var(--line); } header { padding: 6px 10px; gap: 8px; } h1 { font-size: 14px; } button, select, .bar select, a.save, .field { min-height: 42px; }
+}
+.now { font-weight: 600; } .stages { display: flex; gap: 4px; margin: 8px 0 14px; } .stages span { flex: 1; height: 4px; border-radius: 2px; background: var(--line); } .stages .ok { background: var(--good); } .stages .now { background: var(--accent); }
+.steps { list-style: none; padding: 0; } .steps li { position: relative; padding-left: 24px; color: var(--soft); } .steps li::before { content: ""; position: absolute; left: 4px; top: 7px; width: 9px; height: 9px; border: 1.5px solid var(--line); border-radius: 50%; }
+.steps .ok { color: inherit; } .steps .ok::before { background: var(--good); border-color: var(--good); } .steps .now { color: inherit; } .steps .now::before { border-color: var(--accent); border-width: 3px; } .steps .skip { opacity: .6; }
+.said { font-size: 12px; color: var(--soft); }
+/* The list of designs has no picture. */
+.list #stage { display: none; } .list #panel { width: auto; height: auto; flex: 1; border: 0; } .list p a { display: block; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; color: inherit; text-decoration: none; } .list p a:hover { border-color: var(--soft); }
+/* In the app's window: its title bar has the name, and its colors come from there. */
+.app body { font-size: 14px; } .app h1 { display: none; } .app header { background: var(--bg); padding: 0 10px 8px; border: 0; } .app nav { margin: 0; gap: 2px; } .app body.list header { display: none; }
+.app nav button { font-size: 13.5px; padding: 5px 11px; background: none; } .app nav button[aria-selected=true] { background: var(--line); color: var(--ink); } .app button, .app select, .app .field, .app a.save, .app .bar label { border-radius: 10px; }
+.app select { appearance: none; -webkit-appearance: none; padding-right: 26px; background: linear-gradient(45deg, transparent 50%, var(--soft) 50%) right 14px center / 5px 5px no-repeat, linear-gradient(-45deg, transparent 50%, var(--soft) 50%) right 9px center / 5px 5px no-repeat, var(--panel); } .app .bar label:has(select) { padding: 0 2px; }
+.app main { border-top: 1px solid var(--line); } .app .bar button[aria-pressed=true] { background: var(--line); color: var(--ink); }
+/* A panel beside the chat is narrow: the picture above, the figures below. */
+@media (max-width: 760px) { .app main { flex-direction: column; } .app #panel { width: auto; height: 42%; border-left: 0; border-top: 1px solid var(--line); } }

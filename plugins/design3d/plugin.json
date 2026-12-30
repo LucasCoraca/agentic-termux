@@ -1,0 +1,35 @@
+{
+  "id": "design3d",
+  "name": "3D Designs",
+  "version": "1.2.0",
+  "description": "Design real, printable 3D objects and mechanisms by talking: an interactive model, moving parts, checks, stress tests, assembly steps and files to print.",
+  "author": "Lucas Coraça",
+  "homepage": "https://github.com/LucasCoraca/agentic-termux",
+  "icon": "icon.png",
+  "packages": [
+    "nodejs-lts"
+  ],
+  "install": "node -v >/dev/null 2>&1 || apt-get upgrade -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold; node \"$PLUGIN_DIR/setup.mjs\"",
+  "uninstall": "rm -rf \"${XDG_DATA_HOME:-$HOME/.local/share}/design3d\"",
+  "mcpServers": {
+    "design3d": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_DIR}/mcp.mjs"
+      ]
+    }
+  },
+  "skills": "skills",
+  "view": {
+    "title": "3D designs",
+    "command": "node",
+    "args": [
+      "${PLUGIN_DIR}/view.mjs"
+    ],
+    "path": "d/{design}/",
+    "open": [
+      "show",
+      "finish"
+    ]
+  }
+}

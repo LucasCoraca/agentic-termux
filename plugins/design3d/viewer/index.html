@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Designs</title>
+<link rel="stylesheet" href="{base}/app/viewer.css">
+<script type="importmap">{"imports":{"three":"{base}/three/three.module.js"}}</script>
+</head>
+<body data-base="{base}">
+<header><h1 id="title">3D design</h1><nav id="tabs" role="tablist"></nav></header>
+<main>
+  <div id="stage">
+    <div id="picture"><canvas id="canvas" aria-label="The design in 3D. Drag to turn, pinch or scroll to zoom."></canvas><div id="scenes" class="bar" role="toolbar" aria-label="Scenes" hidden></div></div>
+    <div id="views" class="bar" role="toolbar" aria-label="Views"></div>
+    <div id="notice" role="status" hidden></div>
+    <div id="picked" hidden></div>
+  </div>
+  <aside id="panel"></aside>
+</main>
+<script type="module" src="{base}/app/viewer.js"></script>
+</body>
+</html>
