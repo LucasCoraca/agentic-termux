@@ -521,6 +521,13 @@ public final class AgentActivity extends AppCompatActivity {
     private com.termux.app.browser.BrowserPanel mBrowserPanel;
     /** The file browser, in place of the header and chat like the full-screen browser. */
     private com.termux.app.files.FilesPanel mFilesPanel;
+    /** What a plugin shows, such as a 3D design, in place of the header and chat. */
+    private com.termux.app.plugins.PluginViewPanel mViewPanel;
+    private java.util.List<com.termux.app.plugins.PluginView> mPluginViews = java.util.Collections.emptyList();
+    private boolean mPluginViewsKnown;
+    private final java.util.List<Runnable> mViewOffers = new java.util.ArrayList<>();
+    /** The one button in the chat that opens it: under the last tool call that has something to show. */
+    private View mViewButton;
     private com.termux.app.browser.BrowserFloat mBrowserFloat;
     /** Which browser window is on screen now. */
     private com.termux.app.browser.AgentBrowser.Mode mBrowserShown = com.termux.app.browser.AgentBrowser.Mode.HIDDEN;
@@ -664,6 +671,10 @@ public final class AgentActivity extends AppCompatActivity {
         AgentMotion.resumeShimmers();
         AgentService.setUiVisible(this, true);
         mStarted = true;
+        loadPluginViews();
+        if (viewShown()) {
+            mViewPanel.setActive(true);
+        }
         com.termux.app.browser.AgentBrowser.get(this).addListener(mBrowserListener);
         com.termux.app.browser.AgentBrowser.get(this).setFileChooser(mBrowserFileChooser);
         syncBrowser();
@@ -684,6 +695,9 @@ public final class AgentActivity extends AppCompatActivity {
         AgentMotion.pauseShimmers();
         AgentService.setUiVisible(this, false);
         mStarted = false;
+        if (viewShown()) {
+            mViewPanel.setActive(false);
+        }
         com.termux.app.browser.AgentBrowser.get(this).removeListener(mBrowserListener);
         com.termux.app.browser.AgentBrowser.get(this).clearFileChooser(mBrowserFileChooser);
         // The page keeps running off screen while the app is away.
@@ -841,6 +855,9 @@ public final class AgentActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        if (mViewPanel != null) {
+            mViewPanel.end();
+        }
         mBackground.shutdownNow();
         mAttachExecutor.shutdownNow();
         AgentService.clearRunsListener(mRunsListener);
@@ -1085,6 +1102,12 @@ public final class AgentActivity extends AppCompatActivity {
             closeDrawer();
             return;
         }
+        if (viewShown()) {
+            if (!mViewPanel.back()) {
+                hideView();
+            }
+            return;
+        }
         if (mFilesPanel != null && mFilesPanel.getVisibility() == View.VISIBLE) {
             if (!mFilesPanel.back()) {
                 hideFiles();
@@ -1244,6 +1267,9 @@ public final class AgentActivity extends AppCompatActivity {
         menu.getMenu().add(0, 10, 4, getString(R.string.agent_menu_workdir,
                 AgentPrefs.displayPath(this, AgentPrefs.workDir(this, mConversation.workDir))));
         menu.getMenu().add(0, 11, 4, R.string.agent_browser);
+        for (int i = 0; i < mPluginViews.size(); i++) {
+            menu.getMenu().add(0, 100 + i, 4, mPluginViews.get(i).title);
+        }
         menu.getMenu().add(0, 7, 4, R.string.agent_menu_read_aloud).setCheckable(true).setChecked(autoReadEnabled());
         if (mTts.isSpeaking()) {
             menu.getMenu().add(0, 8, 4, R.string.agent_menu_stop_speaking);
@@ -1299,6 +1325,10 @@ public final class AgentActivity extends AppCompatActivity {
                     setBrowserMode(com.termux.app.browser.AgentBrowser.Mode.FULL);
                     return true;
                 default:
+                    if (item.getItemId() >= 100 && item.getItemId() - 100 < mPluginViews.size()) {
+                        showView(mPluginViews.get(item.getItemId() - 100), "");
+                        return true;
+                    }
                     return false;
             }
         });
@@ -1638,6 +1668,117 @@ public final class AgentActivity extends AppCompatActivity {
                 ds.setColor(linkColor);
             }
         }
+    }
+
+    // ---- What plugins show ------------------------------------------------------------------
+
+    private boolean viewShown() {
+        return mViewPanel != null && mViewPanel.getVisibility() == View.VISIBLE;
+    }
+
+    /** Which plugins have a view; they may have been installed or turned off since. */
+    private void loadPluginViews() {
+        mAttachExecutor.execute(() -> {
+            java.util.List<com.termux.app.plugins.PluginView> found = com.termux.app.plugins.PluginView.all(this);
+            mMainHandler.post(() -> {
+                mPluginViews = found;
+                mPluginViewsKnown = true;
+                for (Runnable offer : mViewOffers) {
+                    offer.run();
+                }
+                mViewOffers.clear();
+            });
+        });
+    }
+
+    /** Puts the button that opens it under a finished tool call, and takes it from the one before. */
+    private void offerView(View card, AgentConversations.Item item) {
+        if (!mPluginViewsKnown && item != null && item.name != null && item.name.startsWith("mcp__")) {
+            mViewOffers.add(() -> offerView(card, item)); // The chat is drawn before the plugins are read.
+        }
+        if (!(card instanceof LinearLayout) || item == null || !"done".equals(item.status)) {
+            return;
+        }
+        for (com.termux.app.plugins.PluginView view : mPluginViews) {
+            String path = view.pathFor(item.name, item.args);
+            if (path == null) {
+                continue;
+            }
+            if (mViewButton != null && mViewButton.getParent() instanceof ViewGroup) {
+                ((ViewGroup) mViewButton.getParent()).removeView(mViewButton);
+            }
+            TextView b = new TextView(this);
+            b.setText(getString(R.string.agent_view_open, view.title));
+            b.setTextSize(14);
+            b.setTextColor(ContextCompat.getColor(this, R.color.agent_text));
+            b.setBackgroundResource(R.drawable.agent_bg_button_neutral);
+            b.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            b.setMinHeight(dp(44));
+            b.setPadding(dp(14), 0, dp(14), 0);
+            b.setCompoundDrawablePadding(dp(8));
+            android.graphics.drawable.Drawable icon = ContextCompat.getDrawable(this, R.drawable.ic_oc_cube);
+            if (icon != null) {
+                icon.setBounds(0, 0, dp(18), dp(18));
+                b.setCompoundDrawablesRelative(icon, null, null, null);
+            }
+            b.setOnClickListener(v -> showView(view, path));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(dp(28), dp(4), 0, dp(8));
+            ((LinearLayout) card).addView(b, lp);
+            mViewButton = b;
+            return;
+        }
+    }
+
+    private void showView(com.termux.app.plugins.PluginView view, String path) {
+        if (mViewPanel == null) {
+            mViewPanel = new com.termux.app.plugins.PluginViewPanel(this, new com.termux.app.plugins.PluginViewPanel.Host() {
+                @Override
+                public void onClose() {
+                    hideView();
+                }
+
+                @Override
+                public void onSay(String text) {
+                    if (mRunning) {
+                        AgentService service = AgentService.getInstance();
+                        if (service == null || !service.steer(mConversation.id, text)) {
+                            insertIntoPrompt(text);
+                        }
+                    } else {
+                        send(text);
+                    }
+                }
+            });
+            mViewPanel.setVisibility(View.GONE);
+            LinearLayout column = findViewById(R.id.agent_main_column);
+            column.addView(mViewPanel, 0, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        }
+        if (mBrowserShown == com.termux.app.browser.AgentBrowser.Mode.FULL) {
+            setBrowserMode(com.termux.app.browser.AgentBrowser.Mode.HIDDEN);
+        }
+        hideFiles();
+        hideKeyboard(mPromptInput);
+        findViewById(R.id.agent_header).setVisibility(View.GONE);
+        findViewById(R.id.agent_chat_frame).setVisibility(View.GONE);
+        mViewPanel.setVisibility(View.VISIBLE);
+        AgentMotion.reveal(mViewPanel);
+        mViewPanel.show(view, path);
+        if (!mViewPanel.isOpen()) {
+            hideView();
+        }
+    }
+
+    private void hideView() {
+        if (!viewShown()) {
+            return;
+        }
+        mViewPanel.setVisibility(View.GONE);
+        mViewPanel.end();
+        findViewById(R.id.agent_header).setVisibility(View.VISIBLE);
+        findViewById(R.id.agent_chat_frame).setVisibility(View.VISIBLE);
+        AgentMotion.reveal(findViewById(R.id.agent_chat_frame));
     }
 
     // ---- Browser ---------------------------------------------------------------------------
@@ -2327,6 +2468,7 @@ public final class AgentActivity extends AppCompatActivity {
             addToolImage(view, path);
         }
         addDocumentThumb(view, item);
+        offerView(view, item);
     }
 
     /**
@@ -3710,6 +3852,7 @@ public final class AgentActivity extends AppCompatActivity {
             item.result = result == null ? "" : truncate(result, MAX_PERSISTED_TOOL_CHARS);
             item.status = error ? "error" : "done";
             addDocumentThumb(mToolCards.get(id), item);
+            offerView(mToolCards.get(id), item);
         }
         if (mRunningSubAgents.containsKey(id) && statusView != null) {
             // Started in the background: the call returned, the sub-agent is still at work.

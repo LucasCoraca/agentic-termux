@@ -69,12 +69,22 @@ slack/
     "server": {"command": "npx", "args": ["-y", "some-mcp-server"], "env": {"TOKEN": "${SLACK_BOT_TOKEN}"}}
   },
   "skills": "skills",                  // optional folder of skills (<name>/SKILL.md)
+  "view": {                            // optional page the app shows in a panel of its own (see "Views")
+    "title": "My things",
+    "command": "node", "args": ["${PLUGIN_DIR}/view.mjs"],
+    "path": "d/{thing}/",              // added to the printed address; {thing} is an argument of the tool
+    "open": ["show"]                   // the tools whose calls offer the page
+  },
   "prompt": "Instructions added to the agent's system prompt while the plugin is on.",
   "shellEnv": ["GH_TOKEN"]             // settings exported to every shell command the agent runs
 }
 ```
 
 Only `id` is required. A plugin can be just packages and a prompt, like Node.js. It can export a token for a CLI and rely on the agent's shell, like GitHub. Or it can be a set of tools, like Slack.
+
+### Views
+
+The command prints an address, `http://127.0.0.1:PORT/SECRET/`, and serves pages there until its standard input closes. The app shows them inside its own interface, without anything of a browser, and puts its colours after the `#`: `app=dark&bg=161616&…`. A page speaks to the app with `(window.app ?? webkit.messageHandlers.app).postMessage(JSON.stringify(message))`: `{"say": "…"}` goes to the agent as the user's message, `{"title": "…", "status": "…"}` fills the bar above the page. While a server of the plugin runs, `AGENT_VIEWS=1` tells it that the app has views. The secret in the address and a check of the `Host` header keep other apps out.
 
 ### Tool commands
 

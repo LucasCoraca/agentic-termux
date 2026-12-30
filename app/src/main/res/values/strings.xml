@@ -352,6 +352,9 @@
     <string name="agent_browser_switch">Show this agent\'s browser</string>
     <string name="agent_browser_full_screen">Full screen</string>
     <string name="agent_files_show">Browse the working folder</string>
+    <string name="agent_view_open">Open %1$s</string>
+    <string name="agent_view_close">Back to the chat</string>
+    <string name="agent_view_failed">This could not be opened.</string>
     <string name="agent_files_back">Back</string>
     <string name="agent_files_close">Close the file browser</string>
     <string name="agent_files_refresh">Refresh</string>

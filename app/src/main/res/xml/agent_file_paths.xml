@@ -3,6 +3,7 @@
      the file browser's "Open with"). Nothing is exported: each file is granted to one app. -->
 <paths>
     <cache-path name="camera" path="agent-camera/" />
+    <cache-path name="views" path="agent-views/" />
     <files-path name="attachments" path="home/attachments/" />
     <files-path name="files" path="." />
     <external-path name="storage" path="." />

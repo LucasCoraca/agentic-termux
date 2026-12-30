@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Outlined globe (same 2dp line weight as the other outlined icons). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:tint="@color/agent_text"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M12,2 L21,7 L21,17 L12,22 L3,17 L3,7 Z M12,4.3 L6.1,7.55 L12,10.85 L17.9,7.55 Z M5,9.2 L5,15.85 L11,19.2 L11,12.6 Z M19,9.2 L13,12.6 L13,19.2 L19,15.85 Z"
+        android:strokeWidth="1.8"
+        android:strokeColor="#FFFFFFFF" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M12,2 L21,7 L21,17 L12,22 L3,17 L3,7 Z M12,4.3 L6.1,7.55 L12,10.85 L17.9,7.55 Z M5,9.2 L5,15.85 L11,19.2 L11,12.6 Z M19,9.2 L13,12.6 L13,19.2 L19,15.85 Z"
+        android:strokeWidth="1.8"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M12,2 L21,7 L21,17 L12,22 L3,17 L3,7 Z M12,4.3 L6.1,7.55 L12,10.85 L17.9,7.55 Z M5,9.2 L5,15.85 L11,19.2 L11,12.6 Z M19,9.2 L13,12.6 L13,19.2 L19,15.85 Z"
+        android:strokeWidth="1.8"
+        android:strokeColor="#FFFFFFFF" />
+</vector>

@@ -75,6 +75,7 @@ public final class AgentExtensions {
                     return new HttpTransport(http, config.url, config.headers, true);
                 default: {
                     Map<String, String> env = termuxEnv(mContext);
+                    env.put("AGENT_VIEWS", "1"); // Plugins: the agent screen shows your "view" itself.
                     env.putAll(config.env);
                     // Through the Termux shell so PATH lookup, shebangs (npx, uvx…) and aliases work.
                     List<String> argv = Arrays.asList(shellPath(mContext), "-c", "exec " + shellJoin(config.command));
@@ -283,6 +284,15 @@ public final class AgentExtensions {
             }
         }
         return env;
+    }
+
+    /** A plugin's program, started the way its MCP server is. */
+    public static ProcessBuilder command(Context context, List<String> command, Map<String, String> more) {
+        ProcessBuilder builder = new ProcessBuilder(shellPath(context), "-c", "exec " + shellJoin(command));
+        builder.environment().clear();
+        builder.environment().putAll(termuxEnv(context));
+        builder.environment().putAll(more);
+        return builder.directory(home(context));
     }
 
     static String shellJoin(List<String> argv) {
