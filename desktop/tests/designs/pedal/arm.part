@@ -1,0 +1,17 @@
+partdown 3
+part "Pedal" {
+  material "PETG"
+  color "#e2592b"
+  made by print(walls: 8, infill: 60)
+  param width = 30 mm in 24 mm..30 mm "Pedal width"
+  param length = 110 mm in 80 mm..140 mm "Pedal length"
+  sketch side on yz {
+    plank = rect([length, 14 mm], at: [length / 2, 6 mm])
+    outline = round(circle(d: 26 mm) + plank, 2 mm)
+  }
+  body = extrude(side, width, both: true)
+  bore = hole(body.end, at: [0, 0], d: 8.3 mm)
+  edge = chamfer(edges(body.start + body.end, body.sides), 1 mm)
+  frame pivot = place(origin: [0, 0, 0], z: [1, 0, 0], x: [0, 1, 0])
+  check min_wall >= 3 mm
+}

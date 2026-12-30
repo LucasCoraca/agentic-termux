@@ -1,0 +1,5 @@
+{"title":"Try it","format":1,"physics":1,"result":"simulated","let":{"k":"2 N/mm","r":"20 mm"},
+ "joints":{"pivot":{"spring":"k * r * r / 1 rad","rest":"0 deg","friction":"5 Nmm"}},
+ "readouts":[{"label":"Angle","value":"pivot"},{"label":"Push at the end","value":"pivot_force / 70 mm"}],
+ "scenes":[{"title":"Press down","moves":[{"t":0.2,"drive":"pivot","to":"-30 deg","over":0.8,"hold":0.6,"most":"2 Nm"}],"expect":["min(pivot) <= -29 deg","end(pivot) >= -3 deg","force(pivot) <= 600 Nmm"]},
+ {"title":"Too weak","moves":[{"drive":"pivot","to":"-30 deg","over":0.8,"hold":1,"most":"0.1 Nm"}],"expect":["min(pivot) <= -29 deg"]}]}

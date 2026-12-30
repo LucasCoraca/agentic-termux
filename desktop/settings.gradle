@@ -1,0 +1,4 @@
+rootProject.name = 'agentic-desktop'
+include 'core', 'daemon'
+// The same engine as the Android app.
+project(':core').projectDir = file('../agent/core')

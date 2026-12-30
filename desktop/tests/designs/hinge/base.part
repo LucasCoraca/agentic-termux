@@ -1,0 +1,17 @@
+partdown 3
+part "Base" {
+  material "PETG"
+  param gap = 20 mm in 16 mm..30 mm "Fork gap"
+  sketch plate on xy { outline = rect([80 mm, 60 mm], round: 5 mm) }
+  floor = extrude(plate, 6 mm)
+  sketch ear on yz {
+    outline = path([-10 mm, 5 mm], line([10 mm, 5 mm]), line([10 mm, 30 mm]), arc([-10 mm, 30 mm], through: [0, 40 mm]))
+  }
+  ears = extrude(ear, gap + 12 mm, both: true)
+  slot = cut(box(size: [gap, 40 mm, 60 mm], at: [0, 0, 6 mm]))
+  pin_hole = hole(ears.right, at: [0, 30 mm], d: 6 mm)
+  corners = row(hole(floor.top, at: [-32 mm, -22 mm], clears: "M4", head: "flat"), count: 2, step: [64 mm, 0, 0])
+  frame pivot = place(origin: [0, 0, 30 mm], z: [1, 0, 0], x: [0, 1, 0])
+  check min_wall >= 1 mm
+  check overhang <= 45 deg
+}

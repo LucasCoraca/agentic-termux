@@ -1,0 +1,10 @@
+partdown 3
+part "Lever" {
+  material "PLA"
+  param length = 80 mm in 40 mm..120 mm "Length"
+  sketch side on yz { outline = round(circle(d: 18 mm) + rect([length, 10 mm], at: [length / 2, 0]), 1 mm) }
+  body = extrude(side, 19 mm, both: true)
+  bore = hole(body.right, d: 6 mm)
+  soft = fillet(edges(body.start + body.end, body.sides), 1 mm)
+  frame pivot = place(origin: [0, 0, 0], z: [1, 0, 0], x: [0, 1, 0])
+}

@@ -1,0 +1,8 @@
+partdown 3
+part "Spring" {
+  material "Spring steel"
+  color "#8c939b"
+  made by buy("compression spring 20 x 2 x 34 mm")
+  coil = spring(d: 20 mm, wire: 2 mm, turns: 6, length: 33.5 mm)
+  frame foot = place(origin: [0, 0, 0])
+}

@@ -1,0 +1,9 @@
+partdown 3
+part "Axle" {
+  material "Steel"
+  color "#b9bec4"
+  made by buy("8 mm steel rod")
+  param length = 50 mm in 40 mm..60 mm "Axle length"
+  rod = cylinder(d: 8 mm, length: length)
+  frame middle = place(origin: [0, 0, length / 2])
+}

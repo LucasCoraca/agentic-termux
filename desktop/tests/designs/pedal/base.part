@@ -1,0 +1,23 @@
+partdown 3
+part "Base" {
+  material "PETG"
+  color "#59636e"
+  made by print(walls: 5, infill: 40)
+  param gap = 31 mm in 31 mm..40 mm "Space for the pedal"
+  param wall = 8 mm in 6 mm..12 mm "Cheek thickness"
+  sketch plate on xy { outline = rect([gap + 2 * wall + 40 mm, 150 mm], at: [0, 35 mm], round: 8 mm) }
+  floor = extrude(plate, 8 mm)
+  sketch cheek on yz {
+    outline = polygon([-22 mm, 7 mm], [22 mm, 7 mm], [12 mm, 40 mm], [-12 mm, 40 mm]) + circle([0, 40 mm], d: 28 mm)
+  }
+  cheeks = extrude(cheek, gap + 2 * wall, both: true)
+  space = cut(box([gap, 80 mm, 80 mm], at: [0, 0, 8 mm]))
+  axle = hole(cheeks.end, at: [0, 40 mm], d: 8.3 mm)
+  // why: the spring stands in this cup so it cannot slip out
+  cup = cut(cylinder(d: 23 mm, length: 10 mm, at: [0, 62 mm, 5 mm]))
+  screws = pattern(hole(floor.end, at: [0, 0], clears: "M5", head: "flat"), [[-32 mm, -28 mm, 0], [32 mm, -28 mm, 0], [-32 mm, 98 mm, 0], [32 mm, 98 mm, 0]])
+  soft = fillet(edges(floor.end, cheeks.sides, concave: true), 3 mm)
+  frame pivot = place(origin: [0, 0, 40 mm], z: [1, 0, 0], x: [0, 1, 0])
+  frame seat = place(origin: [0, 62 mm, 5 mm])
+  check min_wall >= 2 mm
+}

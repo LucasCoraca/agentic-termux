@@ -1,0 +1,4 @@
+#!/bin/sh
+root=$(dirname "$(dirname "$(readlink -f "$0")")")
+export PYTHONPATH="$root/ui${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 -c 'import sys; from agentic.app import main; sys.exit(main())' "$@"

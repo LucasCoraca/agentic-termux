@@ -1,0 +1,5 @@
+{"title": "Build it", "about": "About 20 minutes, after printing.", "buy": [{"name": "Compression spring", "count": 1, "note": "20 mm wide, 2 mm wire, 33.5 mm long"}, {"name": "Steel rod 8 mm", "count": 1, "note": "cut to 50 mm"}], "tools": ["Hacksaw", "File"],
+ "making": [{"name": "Base", "note": "print with its bottom down"}, {"name": "Pedal", "note": "print on its side"}],
+ "steps": [{"title": "Stand the spring in its cup", "note": "", "moves": [{"add": "base", "from": "-z"}, {"add": "coil", "from": "+z", "by": "drop", "with": "hand"}]},
+           {"title": "Put the pedal between the cheeks", "note": "The spring goes under the plank.", "moves": [{"add": "arm", "from": "+z", "by": "slide", "with": "hand"}]},
+           {"title": "Push the axle through", "note": "File its ends smooth first.", "moves": [{"add": "axle", "from": "+x", "by": "push", "with": "hand"}]}]}

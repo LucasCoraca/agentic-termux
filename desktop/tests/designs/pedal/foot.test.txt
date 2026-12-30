@@ -1,0 +1,1 @@
+{"title": "Hard braking", "part": "arm.part", "hold": ["bore.wall", {"at": [0, 62, -1], "within": 9}], "loads": [{"name": "foot", "on": {"at": [0, 100, 13], "within": 12}, "force": [0, 0, -300]}], "target": 2}

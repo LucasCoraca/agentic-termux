@@ -1,0 +1,8 @@
+{"title": "Brake", "physics": 1, "result": "simulated", "about": "Press the pedal; the spring pushes it back.",
+ "let": {"rate": "12 N/mm", "arm": "62 mm"},
+ "joints": {"pivot": {"spring": "rate * arm * arm / 1 rad", "rest": "1 deg", "friction": "0.05 Nm"}},
+ "flexible": {"coil": {"length": "33.5 mm + pivot * arm / 1 rad"}},
+ "readouts": [{"label": "Pedal angle", "value": "pivot"}, {"label": "Foot force", "value": "0 - pivot_force / 100 mm"}],
+ "props": [{"shape": "box", "at": [0, 35, -11], "size": [260, 260, 20], "color": "#b08d62"}],
+ "scenes": [{"title": "Brake gently", "moves": [{"t": 0.2, "drive": "pivot", "to": "-6 deg", "over": 0.6, "hold": 0.6, "by": "foot", "most": "30 Nm"}], "expect": ["min(pivot) <= -5.5 deg", "end(pivot) >= -1 deg"]},
+            {"title": "Brake hard", "moves": [{"t": 0.2, "drive": "pivot", "to": "-14 deg", "over": 0.3, "hold": 0.6, "by": "foot", "most": "30 Nm"}], "expect": ["min(pivot) <= -13 deg", "force(pivot) <= 25 Nm"]}]}

@@ -1,0 +1,17 @@
+#!/bin/sh
+# Starts the background process. Small heap and simple collector: it mostly waits.
+root=$(dirname "$(dirname "$(readlink -f "$0")")")
+lib="$root/daemon/build/install/daemon/lib"
+if [ ! -d "$lib" ]; then
+    echo "Not built yet: run $root/build.sh" >&2
+    exit 1
+fi
+set -- -Duser.home="$HOME" -Dagentic.build="$(stat -c %Y-%s "$lib/daemon.jar")" -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xms8m -Xmx384m -Xss512k -XX:MaxHeapFreeRatio=20 -XX:MinHeapFreeRatio=10 "$@"
+if [ -f "$lib/daemon.jsa" ]; then
+    set -- -XX:SharedArchiveFile="$lib/daemon.jsa" -Xshare:auto "$@"
+fi
+export AGENTIC_LAUNCHER="${AGENTIC_LAUNCHER:-$root/bin/agentic-desktop}"
+export AGENTIC_DAEMON="$root/bin/agentic-daemon"
+export AGENTIC_HELPERS="$root/daemon/helpers"
+export AGENTIC_ICON="$root/ui/data/icons/hicolor/scalable/apps/com.agentic.Desktop.svg"
+exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" "$@" -cp "$lib/*" com.agentic.desktop.Main
