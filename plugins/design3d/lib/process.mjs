@@ -4,8 +4,12 @@ import { createHash } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TOO_EASY } from "./loads.mjs";
+import { readTest } from "./testfile.mjs";
 
 export const STAGES = ["Understand", "Design", "Build and correct", "Prove", "Finish"];
+const PLACED = ["stands", "fastened", "hangs", "held"];
+/** Small things that go into holes, not onto the part. */
+const FASTENER = /screw|bolt|\bnut|washer|insert|rivet|nail|anchor|plug|glue|tape|magnet|filament|printer|spool/i;
 const HARM = ["nothing", "damage", "injury"], SOURCES = ["standard", "measured", "looked up", "user", "guess"];
 /** The lowest pass mark for what happens when it breaks. */
 const LOWEST = { nothing: 1.5, damage: 2, injury: 4 };
@@ -28,6 +32,7 @@ const FIELDS = {
   purpose: v => words(v) ? v.slice(0, 600) : wrong('"purpose" says in a sentence what it must do'),
   moves: v => typeof v === "boolean" ? v : wrong('"moves" is true or false'),
   carries_load: v => typeof v === "boolean" ? v : wrong('"carries_load" is true or false'),
+  placed: v => PLACED.includes(v) ? v : wrong(`"placed" is one of ${PLACED.join(", ")}: "stands" loose on a table or floor, "fastened" with screws, a clamp or glue, "hangs" from something, or "held" in the hand`),
   if_it_breaks: v => HARM.includes(v) ? v : wrong(`"if_it_breaks" is one of ${HARM.join(", ")}`),
   guesses: v => list(v, "guesses", (x, at) => words(x) ? x.slice(0, 300) : wrong(`${at} is a sentence`)),
   loads: v => {
@@ -41,6 +46,7 @@ const FIELDS = {
     return all;
   },
   bought: v => list(v, "bought", (x, at) => { const o = texts(x, at, ["name", "size", "source"]); if (!SOURCES.includes(o.source)) wrong(`${at}: "source" is one of ${SOURCES.join(", ")}`); return o; }),
+  holds: v => list(v, "holds", (x, at) => { const o = texts(x, at, ["name", "size", "source"]); if (!SOURCES.includes(o.source)) wrong(`${at}: "source" is one of ${SOURCES.join(", ")}`); return o; }),
   numbers: v => list(v, "numbers", (x, at) => texts(x, at, ["what", "value", "how"])),
   material: v => words(v) ? v.slice(0, 200) : wrong('"material" is a name like PETG'),
   print_side: v => words(v) ? v.slice(0, 300) : wrong('"print_side" says which side is down on the printer and why'),
@@ -73,7 +79,7 @@ export function setPlan(p, fields) {
   for (const [k, v] of Object.entries(fields)) {
     if (!Object.hasOwn(FIELDS, k)) continue;
     let x = v;
-    if (typeof v === "string" && !["purpose", "material", "print_side", "if_it_breaks", "reviewer"].includes(k)) try { x = JSON.parse(v); } catch { /* said below */ }
+    if (typeof v === "string" && !["purpose", "material", "print_side", "if_it_breaks", "reviewer", "placed"].includes(k)) try { x = JSON.parse(v); } catch { /* said below */ }
     now[k] = FIELDS[k](x);
   }
   if (now.target !== undefined && now.if_it_breaks && now.target < LOWEST[now.if_it_breaks]) wrong(`the target must be at least ${LOWEST[now.if_it_breaks]} when breaking means "${now.if_it_breaks}"`);
@@ -130,25 +136,27 @@ export function steps(p) {
   const tests = files.filter(f => f.endsWith(".test.txt")).map(f => { const name = f.slice(0, -9), r = files.includes(name + ".stress.txt") ? read(p, name + ".stress.txt") : null; return { name, test: read(p, f), result: r && r.of === p.mark(f) ? r : null }; });
   const missing = plan.carries_load ? untested(plan, tests) : [], harm = plan.if_it_breaks, fewest = harm === "injury" ? 3 : 2, risks = harm === "injury" ? 3 : 1;
   const weak = tests.find(t => t.result && t.result.safety < Math.max(t.result.target, plan.target ?? 0)), stale = tests.find(t => !t.result), easy = tests.filter(t => t.result && t.result.safety > TOO_EASY * t.result.target);
-  const many = (built?.parts ?? parts.length) > 1, bolts = listOf(plan.bought).length > 0;
+  const many = (built?.parts ?? parts.length) > 1, bolts = listOf(plan.bought).some(b => FASTENER.test(b.name)), real = listOf(plan.holds ?? plan.bought).filter(b => !FASTENER.test(b.name)), alone = parts.length === 1 && !files.some(f => f.endsWith(".asm"));
   const s = (stage, title, ok, todo, more = {}) => ({ stage, title, ok: !!ok, todo, ...more });
   const no = (stage, title) => ({ stage, title, ok: true, skip: true });
   return [
-    s(0, "Say what it must do", plan.purpose && plan.moves !== undefined && plan.carries_load !== undefined && harm, 'Call plan with "purpose" (one sentence), "moves" (true when a part must turn or slide), "carries_load" (true when anything rests on, hangs from, pulls or pushes it), and "if_it_breaks" ("nothing", "damage" or "injury").'),
+    s(0, "Say what it must do", plan.purpose && plan.moves !== undefined && plan.carries_load !== undefined && harm && (plan.placed || d.sketched), // Designs from before that question stay as they are.
+      `Call plan with ${[['purpose', '(one sentence)', plan.purpose], ['moves', '(true when a part must turn or slide, else false)', plan.moves !== undefined], ['carries_load', '(true when anything rests on, hangs from, pulls or pushes it)', plan.carries_load !== undefined], ['placed', '("stands" loose on a table, "fastened", "hangs" or "held")', plan.placed], ['if_it_breaks', '("nothing", "damage" or "injury")', harm]].filter(x => !x[2]).map(([k, v]) => `"${k}" ${v}`).join(", ")}. Nothing else is missing here.`),
     s(0, "Note every guess", listOf(plan.guesses).length, 'Call plan with "guesses": a list of everything the user did not say and you decided, like "the table is 25 mm thick". Ask the user only what cannot be guessed safely, at most one question.'),
     plan.carries_load === false ? no(0, "List the loads") : s(0, "List the loads", listOf(plan.loads).length >= fewest, `Call plan with "loads": at least ${fewest}, the ones nobody mentions too (a knock from the side, a push off the centre). Like ${example.loads}`),
-    s(0, "Look up the sizes of bought parts", Array.isArray(plan.bought), `Call plan with "bought": every screw, bearing, spring, phone or other real thing it must fit, with "name", "size" and "source" (${SOURCES.join(", ")}). Send [] when there are none.`),
-    s(1, "Make a rough sketch", parts.length && (built || d.sketched), 'Call help with topic "language", then "features". Then call write with the main .part: only the basic solid with its real sizes as param lines with ranges. No holes, ribs or rounds yet.'),
+    s(0, "Look up the sizes of real things", Array.isArray(plan.bought) && (plan.holds || d.sketched), `Call plan with ${[!plan.holds && `"holds": the real things it holds, carries or goes onto, like the phone, the bottle or the rail, with their full size as "width x height x thickness"`, !Array.isArray(plan.bought) && '"bought": what must be bought for it, like screws, bearings and springs'].filter(Boolean).join(", and ")}. Each with "name", "size" and "source" (${SOURCES.join(", ")}). Send [] when there are none.`),
+    s(1, "Make a rough sketch", parts.length && (built || d.sketched), `Call help with topic "language", then "features"${real.length ? ', then "objects"' : ""}. ${real.length ? `Then call write with the main .part: first ${real[0].name} as a thing, where it should be and tilted as you want it, then the basic solids against its sides, like box([80 mm, 100 mm, 5 mm], on: NAME.back). That way no slanted position has to be calculated.` : "Then call write with the main .part: only the basic solid"} with its real sizes as param lines with ranges. No holes, ribs or rounds yet. Write a first guess soon and do not work out positions or slanted coordinates in your head: writing is free, the picture shows what you made, and check measures what does not fit.`),
     plan.moves === false ? no(1, "Work out the mechanism") : s(1, "Work out the mechanism", listOf(plan.numbers).length, 'The sketch is there. Before you shape it, choose the mechanism and do the sums. Call plan with "numbers": lever ratios, spring force, travel, each with "what", "value" with its unit, and "how" you got it.'),
     s(1, "Choose material and print side", plan.material && plan.print_side, 'Call plan with "material" and "print_side": which side lies on the printer, so that the main bending runs along the layers and there is little overhang. For bought or cut parts say so.'),
     s(1, "Write the part", built && (built.shape !== d.sketched || !plan.carries_load && !plan.moves), 'Now shape it with edit, one or two features at a time: holes, then ribs, then rounds on inner corners. Look at the picture after each change.'),
-    !many && !plan.moves ? no(1, "Put it together") : s(1, "Put it together", built?.kind === "assembly" && (!plan.moves || built.moving), plan.moves && built?.kind === "assembly" ? "The plan says it moves, but no joint turns or slides. Give the .asm a revolute, prismatic or threaded joint with a limit. Help topic \"assemblies\" shows how." : 'Write main.asm: use every part, also the bought ones, and join them. Read help topic "assemblies" first.'),
+    !many && !plan.moves && real.length && alone ? s(1, "Put the real thing in", built?.things, `Put ${real.map(b => `"${b.name}" (${b.size})`).join(", ")} into the .part, so that check can see whether it fits. Help topic "objects" shows how; it is placed against faces you name, so there is nothing to calculate. Also mark the room that must stay empty, like the way of a cable or a hand.`)
+      : !many && !plan.moves ? no(1, "Put it together") : s(1, "Put it together", built?.kind === "assembly" && (!plan.moves || built.moving), plan.moves && built?.kind === "assembly" ? "The plan says it moves, but no joint turns or slides. Give the .asm a revolute, prismatic or threaded joint with a limit. Help topic \"assemblies\" shows how." : 'Write main.asm: use every part, also the bought ones, and join them. Read help topic "assemblies" first.'),
     s(2, "Build it without faults", built && !built.faults?.length, built ? `Repair this with edit: ${built.faults[0]}` : "It does not build as it is now. Repair the fault from the last answer with edit. It tells the file and line."),
     s(2, "Look at it", built && d.looked === now, "Call look and compare the picture with the purpose: is anything missing, floating, or in the wrong place?"),
     s(2, "Repeat until it is clean", built && !built.faults?.length && !built.notes?.length || d.looked === now && built && !built.faults?.length, "Repair the notes, or say in the plan's guesses why they do not matter.", { soft: true }),
     s(3, plan.moves ? "Move the joints through their full travel" : "Check it", checked?.ok, checked ? `The check failed: ${checked.failed}. Repair the design with edit, not the check line.` : plan.moves ? "Call check. It moves every joint through its travel and looks for parts that touch." : "Call check."),
     plan.carries_load === false ? no(3, "Set the pass mark, then stress test") : s(3, "Set the pass mark, then stress test", plan.target && !missing.length && tests.length && !stale,
-      !plan.target ? `Call plan with "target", the safety factor to reach, before you see any result: at least ${LOWEST[harm] ?? 2}.` : missing.length ? `Write a test for the load "${missing[0].name}" (${amount(missing[0])}, ${missing[0].toward}): a file like ${missing[0].name.toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 30)}.test.txt, with a load of exactly that name and size and "target": ${plan.target}. Help topic "tests" shows how.` : `Call stress. ${stale ? `"${stale.name}" has not been run for the design as it is now.` : ""}`),
+      !plan.target ? `Call plan with "target", the safety factor to reach, before you see any result: at least ${LOWEST[harm] ?? 2}.` : missing.length ? `Write a test for the load "${missing[0].name}" (${amount(missing[0])}, ${missing[0].toward}): a file like ${missing[0].name.toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 30)}.test.txt, with a load of exactly that name and size and "target": ${plan.target}.${plan.placed === "stands" ? ' "hold" is ["table"].' : ""}${built?.objects?.length ? ` What pushes on an object is "on": "${built.objects[0]}".` : ""} Help topic "tests" shows how.` : `Call stress. ${stale ? `"${stale.name}" has not been run for the design as it is now.` : ""}`),
     plan.carries_load === false ? no(3, "Make it stronger where it fails") : s(3, "Make it stronger where it fails", tests.length && !weak && !stale, weak ? `"${weak.name}" fails: safety factor ${weak.result.safety}, needed ${Math.max(weak.result.target, plan.target ?? 0)}. The highest stress is at [${weak.result.at?.join(", ")}]${weak.result.feature ? ` on ${weak.result.feature}` : ""}. Make it thicker or rounder there with edit, then call check and stress again. Do not lower the load or the target.` : "Call stress."),
     s(3, "Check that it can be printed and assembled", checked?.fits && (!many || files.includes("build_it.tab.txt")), checked && !checked.fits ? `${checked.tooBig} does not fit the printer. Split it into parts that are joined, or call check with "bed" if the user's printer is larger.` : !checked ? "Call check." : 'Write build_it.tab.txt: what to buy, how to print each part, and the steps in an order that can really be done by hand. Help topic "tabs" shows how.'),
     !plan.moves && !bolts ? no(4, "Try it, shopping list and assembly steps") : s(4, "Try it, shopping list and assembly steps", (!plan.moves || files.includes("try_it.tab.txt")) && (!bolts || files.includes("build_it.tab.txt")), plan.moves && !files.includes("try_it.tab.txt") ? 'Write try_it.tab.txt, so the user can move it. Help topic "tabs" shows how.' : "Write build_it.tab.txt with what must be bought under \"buy\"."),
@@ -164,7 +172,7 @@ export function next(p) {
   if (!all) return p.files().some(f => /\.(part|asm)$/.test(f)) ? "\n\nThis design has no plan. Before you change its shape, call plan: the tools then lead you through the steps." : "\n\nNEXT (step 1 of 19): Call plan for this design first.";
   const s = open(all), easy = all.find(x => x.easy)?.easy;
   if (!s) return "\n\nAll 19 steps are done for the design as it is now.";
-  const hint = easy && s.n > 14 ? `\nThe test ${easy.join(", ")} was too easy to say anything: is that load really the worst that can happen? If not, raise it in the plan and in the test.` : "";
+  const hint = easy && s.n > 14 ? `\nThe loads of ${easy.join(", ")} are far too small to break this part. If they are the real worst case, that is fine: go on, and do not test them again.` : "";
   return `\n\nNEXT (step ${s.n} of 19, ${STAGES[s.stage]}): ${s.todo}${hint}`;
 }
 
@@ -181,12 +189,14 @@ export function mayWrite(p, file, text) {
   if (shapes) {
     const s = all.slice(0, 4).find(s => !s.ok);
     if (s) return refuse(`Not written: the plan is not complete (step ${s.n} of 19). ${s.todo}`);
-    // One sketch is free, and repairing it until it builds. Then the sums come first.
-    if (done(p).sketched) { const m = all.slice(5, 7).find(s => !s.ok); if (m) return refuse(`Not written (step ${m.n} of 19). ${m.todo}`); }
+    // One sketch is free, and repairing it until it builds. Then the sums of a mechanism come first.
+    // A shape that is broken may always be repaired.
+    const b = done(p).built;
+    if (done(p).sketched && b?.shape === shape(p) && !b.faults?.length) { const m = all.slice(5, 6).find(s => !s.ok); if (m) return refuse(`Not written (step ${m.n} of 19). ${m.todo}`); }
   }
   if (file.endsWith(".test.txt") && typeof text === "string") {
     const plan = planOf(p); let t = null;
-    try { t = JSON.parse(text); } catch { return null; }
+    try { t = readTest(text, file); } catch (e) { return refuse(`Not written: ${e.message}.`); }
     if (plan.carries_load && !plan.target) return refuse(`Not written. ${all[13].todo}`);
     if (plan.target && t.target < plan.target) return refuse(`Not written: the plan's target is ${plan.target}, and this test asks for only ${t.target}. A design that fails is made stronger; the target stays.`);
     for (const x of listOf(t.loads)) {
@@ -216,7 +226,8 @@ export function finish(p) {
   out.push("All steps are done. Tell the user this in a few short sentences, in their language, without file names:");
   if (d.told) { const news = p.versions().filter(v => v.n > d.told).map(v => v.note).slice(-8); if (news.length) out.push(`- what changed since you last told them: ${news.join("; ")}`); }
   out.push(`- what it is: ${plan.purpose} ${d.built?.size ? `(${d.built.size.join(" × ")} mm${d.built.mass ? `, ${Math.round(d.built.mass)} g` : ""}, ${plan.material})` : ""}`);
-  out.push(`- what was guessed; ask them to correct it: ${[...plan.guesses, ...listOf(plan.bought).filter(b => b.source === "guess").map(b => `${b.name} is ${b.size}`)].join("; ")}`);
+  out.push(`- what was guessed; ask them to correct it: ${[...plan.guesses, ...[...listOf(plan.holds), ...listOf(plan.bought)].filter(b => b.source === "guess").map(b => `${b.name} is ${b.size}`)].join("; ")}`);
+  if (d.checked?.fit?.length) out.push(`- how it does its work, measured on the drawing: ${d.checked.fit.join("; ")}`);
   if (results.length) out.push(`- what was tested, as estimates: ${results.map(r => `${r.title}: safety factor ${r.safety}${r.safety > TOO_EASY * r.target ? " (the load was too easy to prove anything)" : ` (needed ${r.target})`}`).join("; ")}`);
   if (plan.loosened) out.push(`- what was made easier, and why: ${plan.loosened.join("; ")}`);
   if (listOf(plan.review).length) out.push(`- dangers that were found ${plan.reviewer === "self" ? "(looked for by yourself, not by somebody else: say so)" : ""}: ${plan.review.map(r => `${r.risk} → ${r.answer}`).join("; ")}`);
@@ -230,6 +241,6 @@ export function finish(p) {
 export function progress(p) {
   const all = steps(p);
   if (!all) return null;
-  const at = open(all), { loosened, purpose, guesses, loads, target, if_it_breaks, material, bought } = planOf(p);
-  return { stages: STAGES, now: at?.n ?? null, steps: all.map(({ n, stage, title, ok, skip, soft }) => ({ n, stage, title, ok, skip: !!skip, soft: !!soft })), plan: { purpose, guesses, loads, target, if_it_breaks, material, bought, loosened } };
+  const at = open(all), { loosened, purpose, guesses, loads, target, if_it_breaks, material, bought, holds } = planOf(p);
+  return { stages: STAGES, now: at?.n ?? null, steps: all.map(({ n, stage, title, ok, skip, soft }) => ({ n, stage, title, ok, skip: !!skip, soft: !!soft })), plan: { purpose, guesses, loads, target, if_it_breaks, material, bought: [...listOf(holds), ...listOf(bought)], loosened } };
 }

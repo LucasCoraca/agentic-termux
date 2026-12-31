@@ -2,7 +2,7 @@
 // design3d TASK DESIGN [FILE] [--name value …]: the same tasks the agent has, for a shell.
 import { writeFileSync } from "node:fs";
 import { stop } from "./lib/kernel.mjs";
-import { explain, tasks } from "./lib/tasks.mjs";
+import { explain, tasks, trust } from "./lib/tasks.mjs";
 
 const [task, ...rest] = process.argv.slice(2), q = {}, plain = [];
 for (let i = 0; i < rest.length; i++) {
@@ -15,6 +15,7 @@ if (!Object.hasOwn(tasks, task ?? "")) {
   process.exit(2);
 }
 if (task === "help") q.topic ??= plain[0]; else { q.design ??= plain[0]; q.file ??= plain[1]; }
+if (q.design) trust(q.design);
 try {
   const r = await tasks[task](q);
   process.stdout.write(r.text + "\n");

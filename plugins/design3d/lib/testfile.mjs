@@ -4,7 +4,7 @@ import { Fault } from "./lang.mjs";
 export const list = x => Array.isArray(x) ? x : x === undefined ? [] : [x];
 export function readTest(text, file) {
   let t;
-  try { t = JSON.parse(text); } catch (e) { throw new Fault(`this is not valid JSON: ${e.message}`, { file }); }
+  try { t = JSON.parse(text); } catch (e) { throw new Fault(`this is not valid JSON: ${e.message}. Numbers are written out: 2.0, never a sum like 4 * 0.5`, { file }); }
   const wrong = m => { throw new Fault(m, { file }); };
   if (typeof t.part !== "string") wrong('"part" must name the .part file');
   if (!list(t.hold).length) wrong('"hold" must list the faces that are held, like ["bore.wall"]');

@@ -34,8 +34,10 @@ python3 -W ignore -m unittest test_design3d >"$logs/test_design3d" 2>&1 &
 pids="$!:test_design3d"
 lib=${DESIGN3D_LIB:-$HOME/.cache/agentic-desktop-tests/design3d-lib}
 if command -v node >/dev/null && [ -d "$lib" ]; then
-    (DESIGN3D_LIB=$lib node design3d/process.mjs && echo "Ran 19 steps") >"$logs/design3d_steps" 2>&1 &
-    pids="$pids $!:design3d_steps"
+    for part in steps objects; do
+        (DESIGN3D_LIB=$lib node design3d/process.mjs $part && echo "Ran $part") >"$logs/design3d_$part" 2>&1 &
+        pids="$pids $!:design3d_$part"
+    done
 fi
 report
 exit $failed

@@ -5,13 +5,14 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ask } from "./kernel.mjs";
 import { round } from "./lang.mjs";
-import { VERDICTS, verdict } from "./loads.mjs";
+import { VERDICTS, amountOf, verdict } from "./loads.mjs";
 import { libraries } from "./occ.mjs";
 import { Project, designs } from "./project.mjs";
-import { done, finish, mayExport, mayWrite, next, note, setPlan, shape, stumble } from "./process.mjs";
+import { done, finish, mayExport, mayWrite, next, note, planOf, setPlan, shape, stumble } from "./process.mjs";
 import { Machine } from "./sim.mjs";
 import { readBuild, readTab, readTry } from "./tabs.mjs";
 import { readTest } from "./testfile.mjs";
+import * as V from "./vec.mjs";
 
 const grams = g => g == null ? "unknown (no material)" : g >= 1000 ? `${round(g / 1000, 2)} kg` : `${round(g, 1)} g`;
 const place = e => e.file ? ` (${e.file}${e.line ? ":" + e.line : ""})` : "";
@@ -25,6 +26,7 @@ function describe(b) {
     if (b.kind === "assembly") out.push(`- ${p.title}${p.count > 1 ? ` ×${p.count}` : ""} (${p.file}): ${p.size.join(" × ")} mm, ${p.material ?? "no material"}, ${grams(p.mass)} each`);
     out.push(`  steps: ${p.features.map(f => `${f.name} ${f.volume >= 0 ? "+" : "−"}${round(Math.abs(f.volume) / 1000, 2)} cm³`).join(", ")}`);
   }
+  for (const t of b.things ?? []) out.push(`${t.room ? "room that must stay empty" : "real object"}: ${t.name}${t.size ? `, ${t.size.join(" × ")} mm` : ""}${t.mass ? `, ${grams(t.mass)}` : ""}`);
   for (const j of b.joints) if (j.type !== "fixed") out.push(`- joint ${j.name}: ${j.type}, ${j.between.join(" to ")}, now ${j.value}${j.limit ? `, from ${j.limit.join(" to ")}` : ", no limit"} ${j.type === "prismatic" ? "mm" : "deg"}`);
   for (const w of b.notes) out.push(`${w.fault ? "FAULT" : "note"}: ${w.text}${place(w)}`);
   return out.join("\n");
@@ -41,6 +43,18 @@ export async function runTest(p, name) {
   return r;
 }
 
+const WAYS = [["right", "left"], ["back", "front"], ["up", "down"]];
+const way = v => { const n = V.norm(v); return v.map((x, i) => Math.abs(x) > 0.3 * n ? WAYS[i][x > 0 ? 0 : 1] : "").filter(Boolean).join(" and "); };
+/** What a test really does to the part, in words, so that a wrong place is noticed. */
+async function aim(p, file) {
+  const test = readTest(p.read(file), file), at = await ask("places", { design: p.name, test }), spot = x => `${x.name || "a face"} at [${x.at.map(v => round(v, 1)).join(", ")}]`;
+  const out = [`The test is ready. The part is held on ${at.hold.map(spot).join(", ")}.`];
+  test.loads.forEach((l, i) => {
+    const x = at.loads[i], pull = l.force && x.out && V.dot(V.unit(l.force), x.out) > 0.5;
+    out.push(`- "${l.name ?? "load"}": ${amountOf(l)}${l.force ? ` towards the ${way(l.force)}` : ""}, on ${spot(x)}${pull ? ". This PULLS that face away from the part. If something should push on it, choose another face or turn the force around" : ""}`);
+  });
+  return out.join("\n");
+}
 /** Checks a file that is not geometry. */
 async function review(p, name) {
   const view = await ask("view", { design: p.name });
@@ -71,12 +85,21 @@ async function settle(p, by, why, changed) {
   let text;
   const main = p.main();
   if (!main) return { text: "Saved. There is no .part or .asm file to build yet." };
+  if (changed?.endsWith(".test.txt") && p.files().includes(changed)) {
+    try { const text = await aim(p, changed); p.keep(by, why); return { text }; } catch (e) { return { text: `The test is saved, but it cannot run yet: ${explain(e)}`, failed: true }; }
+  }
   try {
     // A part that is not in the assembly yet is built by itself first, so its faults are its own.
-    if (changed?.endsWith(".part") && changed !== main) await ask("build", { design: p.name, file: changed });
+    if (changed?.endsWith(".part") && changed !== main) {
+      const own = await ask("build", { design: p.name, file: changed });
+      if (main.endsWith(".part")) {
+        p.keep(by, why);
+        return { file: changed, text: `${changed} builds, as a second part beside the design, which stays ${main}. check, stress and the user look at ${main}. Remove it when you are done, by writing it with empty content.\n${describe(own)}${own.notes.filter(f => f.fault).map(f => `\nFAULT: ${f.text}`).join("")}` };
+      }
+    }
     const b = await ask("build", { design: p.name });
     const faults = b.notes.filter(f => f.fault).map(f => f.text + place(f)), n = faults.length ? null : p.keep(by, why), now = shape(p);
-    note(p, { built: { shape: now, kind: b.kind, parts: b.parts.length, moving: b.joints.filter(j => j.type !== "fixed").length, faults, notes: b.notes.filter(f => !f.fault).length, size: b.size, mass: b.mass } });
+    note(p, { built: { shape: now, kind: b.kind, parts: b.parts.length, moving: b.joints.filter(j => j.type !== "fixed").length, faults, things: (b.things ?? []).filter(t => !t.room).length, objects: (b.things ?? []).filter(t => !t.room).map(t => t.name), notes: b.notes.filter(f => !f.fault).length, size: b.size, mass: b.mass } });
     text = `It builds.${n ? ` Saved as version ${n}.` : " Not kept as a version, because of the fault below."}\n${describe(b)}`;
   } catch (e) {
     if (e.inside) process.stderr.write(e.inside + "\n");
@@ -96,18 +119,28 @@ async function settle(p, by, why, changed) {
 const pictureOf = async (p, q = {}) => { try { return Buffer.from(await ask("picture", { design: p.name, ...q })); } catch { return null; } };
 /** After a file changed: what the agent gets to see, and what that counts for. */
 async function shown(p, r, file) {
-  const picture = r.failed || /\.txt$/.test(file) ? null : await pictureOf(p), now = shape(p);
+  const picture = r.failed || /\.txt$/.test(file) ? null : await pictureOf(p, { both: true, ...r.file ? { file: r.file } : {} }), now = shape(p);
   if (picture) note(p, { looked: now, sketched: done(p).sketched ?? now });
-  return { ...r, text: r.text + news(p), picture };
+  return { ...r, text: r.text + (picture ? "\nThe picture shows it from two sides. x (red) is right, y (green) is back, z (blue) is up." : "") + news(p), picture };
 }
+
+/** The designs this conversation works on. */
+const known = new Set();
+export const trust = name => known.add(name);
 
 const all = {
   async plan({ design, title, ...answers }) {
-    const p = new Project(design), fresh = !p.exists, now = setPlan(p.exists ? p : (p.create(title), p), answers);
+    const p = new Project(design), fresh = !p.exists;
+    // The same words lead to the same name: a new wish must not land in an old design, with its old tests.
+    if (!fresh && answers.purpose !== undefined && !known.has(design) && p.main()) {
+      let n = 2; while (new Project(`${design}-${n}`).exists) n++;
+      return { text: `Not saved: there already is a design "${design}" ("${p.info.title}"), made earlier. For something new, call plan again with "design": "${design}-${n}". Only if the user wants that old one changed: call open first, then plan.`, failed: true, refused: true };
+    }
+    const now = setPlan(p.exists ? p : (p.create(title), p), answers);
     if (title && !fresh) p.info = { ...p.info, title };
     return { text: `The plan is saved${fresh ? " and the design is started" : ""}. It has ${Object.keys(now).filter(k => k !== "loosened").join(", ")}.${news(p)}` };
   },
-  async finish({ design }) { return finish(project(design)); },
+  async finish({ design }) { const r = finish(project(design)); if (!r.failed) known.delete(design); return r; },
   async list() {
     const all = designs();
     return { text: all.length ? all.map(d => `- ${d.name}: ${d.title}`).join("\n") : "There are no designs yet." };
@@ -121,14 +154,17 @@ const all = {
     return { text: `${p.info.title} (${design})${v ? `, version ${v.n}` : ""}\nFiles: ${p.files().join(", ") || "none"}\n${state}${news(p)}` };
   },
   async write({ design, file, content, title }) {
-    const p = new Project(design), fresh = !p.exists, no = mayWrite(p, file, content);
+    const p = new Project(design), fresh = !p.exists, no = content === "" ? null : mayWrite(p, file, content);
     if (no) return { ...no, text: no.text + news(p), refused: true };
+    if (content === "" && (/\.(test|tab)\.txt$/.test(file) || file.endsWith(".part") && p.main() !== file) && !fresh) { p.read(file); p.remove(file); p.remove(file.replace(".test.txt", ".stress.txt")); return { text: `${file} is removed.${news(p)}` }; }
     p.create(title);
     if (title && !fresh) p.info = { ...p.info, title };
     if (typeof content !== "string") throw new Error("content is missing");
     if (/\.stress\.txt$|^design\.json$/.test(file)) throw new Error(`${file} is written by the plugin itself`);
     // The user may have changed this file in the viewer since the agent last looked.
     if (p.feed().some(f => f.changes) && existsSync(p.file(file))) return { text: `Not written: the user changed the design by hand since you last looked. Read ${file} again and put your change into it.${news(p)}`, failed: true };
+    // The first part is the design; one that is only for trying something out does not take its place.
+    if (file.endsWith(".part") && !p.info.first) p.info = { ...p.info, first: p.main()?.endsWith(".part") ? p.main() : file };
     p.put(file, content);
     return shown(p, await settle(p, "agent", `wrote ${file}`, file), file);
   },
@@ -153,17 +189,19 @@ const all = {
     return { text: (await ask("measure", { design, file, what, joints })).map(m => `${m.what}: ${m.answer}`).join("\n") + news(p) };
   },
   async check({ design, bed }) {
-    const p = project(design), out = [], c = await ask("check", { design });
+    const p = project(design), out = [], plan = planOf(p), c = await ask("check", { design, stands: plan?.placed === "stands" });
     for (const r of c.checks) out.push(`${mark(r.ok)}: ${r.text}${r.detail ? ` — ${r.detail}` : ""} (${r.file}:${r.line})`);
     if (!c.checks.length) out.push("The design states no checks.");
     if (c.collisions) out.push(c.collisions.length ? `FAIL: parts are inside each other: ${c.collisions.map(f => `${f.a} and ${f.b} by ${f.mm} mm near [${f.at.join(", ")}]`).join("; ")}` : "No parts are inside each other as drawn; the joints were not moved (add check no_collisions()).");
     const printing = await ask("printing", { design, bed }), moving = done(p).built?.moving, bad = c.checks.find(r => r.ok === false);
     const failed = bad ? bad.text + (bad.detail ? ` — ${bad.detail}` : "") : c.collisions?.length ? "parts are inside each other as drawn" : c.collisions && moving ? "the joints were not moved, because the .asm has no line check no_collisions()" : null;
-    note(p, { checked: { shape: shape(p), ok: !failed, failed, unknown: c.checks.filter(r => r.ok === null).map(r => r.text).join(", "), fits: printing.every(f => f.fits), tooBig: printing.filter(f => !f.fits).map(f => f.title).join(", ") } });
+    note(p, { checked: { shape: shape(p), fit: c.checks.filter(r => r.text && /^(a tap on|stands on| )|(fits|is free|stays in place|is held up)$/.test(r.text)).map(r => `${r.text}: ${r.detail}`), ok: !failed, failed, unknown: c.checks.filter(r => r.ok === null).map(r => r.text).join(", "), fits: printing.every(f => f.fits), tooBig: printing.filter(f => !f.fits).map(f => f.title).join(", ") } });
     for (const f of printing) {
       const w = f.ways[0];
       out.push(`printing ${f.title}: ${f.fits ? "fits the bed" : `does NOT fit the bed at ${f.size.join(" × ")} mm`}; best with its ${w.down} down: ${w.height} mm high, ${w.base} cm² on the bed, ${w.support} cm² of overhang past 45°`);
     }
+    if (c.unmarked) out.push('NOT CHECKED: whether a cable, plug, hand or tool has the room it needs, because no room is marked. If the purpose needs one, add it, like free plug = cylinder(on: NAME.bottom, d: 12 mm, length: 30 mm), and check again.');
+    for (const b of c.bulky ?? []) out.push(`note: ${b.title}: ${b.text}.`);
     return { text: out.join("\n") + news(p), failed: !!failed };
   },
   async stress({ design, test }) {
@@ -173,7 +211,9 @@ const all = {
     // A shape with faults of its own is not worth the minutes.
     if (done(p).built?.shape === shape(p) && done(p).built.faults?.length) return { text: `Not tested: the design has a fault. ${done(p).built.faults[0]}${news(p)}`, failed: true };
     for (const n of names) {
-      const r = await runTest(p, n);
+      let r;
+      // One broken test does not hide the results of the others.
+      try { r = await runTest(p, n); } catch (e) { failed = true; out.push(`${n}.test.txt did NOT run: ${e.message}${e.file && e.file !== "test" && !String(e.message).includes(e.file) ? place(e) : ""}\n  Write ${n}.test.txt again, or remove it by writing it with empty content if it belongs to an older shape.`); continue; }
       failed ||= !r.pass;
       out.push(`${r.title}: ${VERDICTS[verdict(r.safety, r.target)]}, safety factor ${r.safety} against a target of ${r.target}`,
         `  highest stress ${r.peak} MPa of ${r.allowed} MPa allowed, at [${r.at.join(", ")}]${r.feature ? ` on ${r.feature}` : ""}; bends by up to ${r.deflection} mm`, ...r.guesses.map(g => `  rests on: ${g}`));
@@ -212,6 +252,7 @@ export const tasks = Object.fromEntries(Object.entries(all).map(([name, run]) =>
   try { r = await run(q); } catch (e) { const p = about(); if (p && /^(write|edit|plan)$/.test(name)) e.message += stumble(p, true); throw e; }
   const p = about();
   if (!p) return r;
+  if (!r.refused && name !== "finish") known.add(q.design);
   const stuck = /^(write|edit|plan)$/.test(name) ? stumble(p, !!r.failed) : "";
   // A refusal already ends with what to do.
   return { ...r, text: r.text + stuck + (r.refused || name === "finish" || r.failed && /NEXT|Not exported/.test(r.text) ? "" : next(p)) };

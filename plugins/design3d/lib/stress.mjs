@@ -4,8 +4,10 @@ import { Rays } from "./checks.mjs";
 import { Fault, evaluate, parse, round } from "./lang.mjs";
 import { material as findMaterial } from "./materials.mjs";
 import { faceNames, meshOf } from "./mesh.mjs";
-import { Edges, Faces, Feature } from "./part.mjs";
+import { box } from "./occ.mjs";
+import { Edges, Faces, Feature, Thing } from "./part.mjs";
 import { TOO_EASY, about, amountOf, verdict } from "./loads.mjs";
+import { meshOfThing, trianglesOf } from "./fit.mjs";
 import { list } from "./testfile.mjs";
 import * as V from "./vec.mjs";
 
@@ -260,10 +262,10 @@ function region(part, what, mesh) {
   if (what && typeof what === "object" && what.face) {
     // The one face that goes through this point.
     if (!Array.isArray(what.face) || what.face.length !== 3 || !what.face.every(Number.isFinite)) throw new Fault('a face by a point of it is {"face": [x, y, z]}, in mm');
-    let best = Infinity, at = -1;
-    tris((t, p) => { const d = V.dist(what.face, onTriangle(what.face, ...p)); if (d < best) { best = d; at = t; } return false; });
-    if (best > 0.5) throw new Fault(`there is no face at [${what.face.map(v => round(v, 1)).join(", ")}] any more: the nearest is ${round(best, 1)} mm away`);
+    let best = Infinity, at = -1, q = null;
+    tris((t, p) => { const x = onTriangle(what.face, ...p), d = V.dist(what.face, x); if (d < best) { best = d; at = t; q = x; } return false; });
     const g = mesh.groups.find(g => at >= g.start && at < g.start + g.count);
+    if (best > 0.5) throw new Fault(`there is no face at [${what.face.map(v => round(v, 1)).join(", ")}]. The nearest point of the surface is [${q.map(v => round(v, 1)).join(", ")}]${g.name ? `, on ${g.name}` : ""}: use {"face": [${q.map(v => round(v, 1)).join(", ")}]} if that is the face you mean`);
     return tris(t => t >= g.start && t < g.start + g.count);
   }
   if (what && typeof what === "object") {
@@ -273,14 +275,37 @@ function region(part, what, mesh) {
     if (!out.length) throw new Fault(`no surface is within ${what.within} mm of [${what.at.join(", ")}]`);
     return out;
   }
-  const e = parse(`partdown 3\npart "q" { x = ${what} }`, "test").statements[0].expr;
-  let v = evaluate(e, { get: n => part.names.get(n), call: () => { throw new Fault("a test names faces, like body.top"); } });
+  // What stands on the table.
+  if (what === "table") return tris((t, p) => p.every(v => v[2] < part.box[0][2] + 0.05));
+  const choice = () => `there are ${part.features.map(f => f.name).join(", ")}${part.things.length ? `, the objects ${part.things.filter(t => !t.room).map(t => t.name).join(", ")}` : ""}, and "table" for what it stands on. A face is a name with .top .bottom .left .right .front .back, or {"face": [x, y, z]}`;
+  let v;
+  try {
+    const e = parse(`partdown 3\npart "q" { x = ${what} }`, "test").statements[0].expr;
+    v = evaluate(e, { get: n => part.names.get(n), call: () => { throw new Fault("a test names faces, like body.top"); } });
+  } catch (err) { throw new Fault(`"${what}" cannot be found on ${part.file} (${err.message}); ${choice()}`); }
+  if (v instanceof Thing) return contact(part, v, mesh, tris);
   if (v instanceof Feature) v = v.get("faces");
-  if (!(v instanceof Faces) || v instanceof Edges) throw new Fault(`"${what}" is not a face`);
+  if (!(v instanceof Faces) || v instanceof Edges) throw new Fault(`"${what}" is not a face; ${choice()}`);
   const faces = part.solid.faces, chosen = v.on(part.solid).map(f => faces.findIndex(x => x.isSame(f)));
   if (!chosen.length) throw new Fault(`"${what}" is no longer on the part`);
   const spans = mesh.groups.filter((_, i) => chosen.includes(i));
   return tris(t => spans.some(g => t >= g.start && t < g.start + g.count));
+}
+/** Where a real object touches the part. */
+function contact(part, thing, mesh, tris) {
+  const [lo, hi] = box(thing.solid), middle = V.mul(V.add(lo, hi), 0.5), spot = { at: middle, within: V.dist(lo, hi) / 2 + 1 };
+  // Its surface as triangles: asking the kernel for every spot takes half a minute.
+  const skin = trianglesOf(meshOfThing(thing));
+  const near = p => p.every((v, i) => v > lo[i] - 0.5 && v < hi[i] + 0.5);
+  const out = tris((t, p) => [0, 1, 2].every(k => Math.min(...p.map(v => v[k])) < hi[k] + 0.5 && Math.max(...p.map(v => v[k])) > lo[k] - 0.5))
+    .flatMap(t => split(t, Math.max(3, V.dist(lo, hi) / 40), spot)).filter(p => { const m = V.mul(p.reduce(V.add), 1 / 3); return near(m) && skin.some(q => V.dist(m, onTriangle(m, ...q)) <= 0.4); });
+  if (!out.length) throw new Fault(`${thing.name} does not touch the part`);
+  return out;
+}
+/** Of what an object touches, only what this force pushes into. */
+function pushed(triangles, force) {
+  const f = V.unit(force), out = triangles.filter(t => V.dot(V.unit(V.cross(V.sub(t[1], t[0]), V.sub(t[2], t[0]))), f) < -0.2);
+  return out.length ? out : triangles;
 }
 function split(t, size, spot) {
   const [a, b, c] = t, l = Math.max(V.dist(a, b), V.dist(b, c), V.dist(c, a)), m = V.mul(t.reduce(V.add), 1 / 3);
@@ -292,7 +317,7 @@ function split(t, size, spot) {
 function regions(part, test, mesh) {
   return {
     hold: list(test.hold).map(w => { const triangles = region(part, w, mesh); return { triangles, region: about(triangles) }; }),
-    loads: test.loads.map(l => { const triangles = region(part, l.on, mesh); return { name: l.name ?? "load", force: l.force, pressure: l.pressure, twist: l.twist, triangles, region: about(triangles) }; }),
+    loads: test.loads.map(l => { const all = region(part, l.on, mesh), triangles = l.force && part.names.get(l.on) instanceof Thing ? pushed(all, l.force) : all; return { name: l.name ?? "load", force: l.force, pressure: l.pressure, twist: l.twist, triangles, region: about(triangles) }; }),
   };
 }
 /** Where a test's holds and loads are, for drawing them: a point of the surface, the way out of it, and a twist's axis. */
@@ -301,7 +326,9 @@ export function places(part, test) {
   const one = ({ triangles, region }) => {
     let best = Infinity, at = region.middle, out = region.out;
     for (const t of triangles) { const q = onTriangle(region.middle, ...t), d = V.dist(q, region.middle); if (d < best - 1e-9) { best = d; at = q; out = V.unit(V.cross(V.sub(t[1], t[0]), V.sub(t[2], t[0]))); } }
-    return { at, out, middle: region.middle, axis: region.axis, area: region.area };
+    let near = Infinity, name = "";
+    for (const g of mesh.groups) for (let t = g.start; t < g.start + g.count; t += 3) { const p = [0, 1, 2].map(k => { const i = mesh.triangles[t + k] * 3; return [mesh.vertices[i], mesh.vertices[i + 1], mesh.vertices[i + 2]]; }), d = V.dist(onTriangle(at, ...p), at); if (d < near - 1e-6) { near = d; name = g.name; } }
+    return { at, out, middle: region.middle, axis: region.axis, area: region.area, name };
   };
   return { hold: spec.hold.map(one), loads: spec.loads.map(one) };
 }
@@ -312,7 +339,9 @@ export function stress(part, test, quick = false) {
   if (!mat) throw new Fault(`the strength of "${test.material ?? part.material ?? "no material"}" is not known: name a material from the list in "material"`);
   const mesh = { ...meshOf(part, 0.1), volume: part.volume }, rays = part.rays ??= new Rays(mesh);
   const spec = regions(part, test, mesh);
-  const coarse = solveOnce(mesh, rays, FINE / 3, spec, mat), fine = quick ? coarse : solveOnce(mesh, rays, FINE, spec, mat);
+  const coarse = solveOnce(mesh, rays, FINE / 3, spec, mat), weakest = mat.yield * (mat.printed ? mat.layers : 1) * (mat.yield < 120 ? 0.35 : 0.5);
+  // A load that is hopelessly small for this part does not need the long calculation.
+  const far = !quick && weakest / coarse.peak > TOO_EASY * test.target, fine = quick || far ? coarse : solveOnce(mesh, rays, FINE, spec, mat);
   const change = Math.abs(fine.peak - coarse.peak) / fine.peak;
   // What the verdict rests on, worst case first.
   const guesses = [`${mat.name}: typical strength ${mat.yield} MPa from data sheets, not measured on this print or stock`];
@@ -322,6 +351,7 @@ export function stress(part, test, quick = false) {
   if (test.duration === "repeated") { strength *= mat.yield < 120 ? 0.35 : 0.5; guesses.push("loaded many times: a rough allowance for fatigue"); }
   guesses.push(`the loads as given: ${test.loads.map(l => `${l.name ?? "load"} ${amountOf(l)}`).join(", ")}`);
   if (quick) guesses.push("a quick, coarse calculation: run the full test before relying on any figure");
+  if (far) guesses.push("a coarse calculation, which is enough this far from the target");
   if (change > 0.15) guesses.push(`the peak still changes by ${Math.round(change * 100)} % with a finer model: take it as rough, leave more margin, and round any sharp inner corner there`);
   if (fine.edgePeak > fine.peak * 1.1) guesses.push(`right at the held and loaded faces the model shows up to ${round(fine.edgePeak, 1)} MPa; that depends on how the real parts touch, so it is not counted`);
   const safety = strength / fine.peak, names = faceNames(part);

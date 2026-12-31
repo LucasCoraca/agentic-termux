@@ -13,8 +13,8 @@ os.environ["DESIGN3D_LIB"] = LIB
 from harness import Client, Daemon  # noqa: E402
 from screens import Screen, offscreen, stop  # noqa: E402
 
-PLAN = {"purpose": "Let a lever swing on a base", "moves": True, "carries_load": True, "if_it_breaks": "damage",
-        "guesses": ["the lever is pushed with one finger", "the pin is 5 mm thick"], "bought": [{"name": "Pin", "size": "5 mm", "source": "guess"}],
+PLAN = {"purpose": "Let a lever swing on a base", "moves": True, "carries_load": True, "placed": "stands", "if_it_breaks": "damage",
+        "guesses": ["the lever is pushed with one finger", "the pin is 5 mm thick"], "holds": [], "bought": [{"name": "Pin", "size": "5 mm", "source": "guess"}],
         "loads": [{"name": "finger", "newtons": 20, "toward": "down", "from": "a finger"}, {"name": "knock", "newtons": 30, "toward": "sideways", "from": "a hand that slips"}],
         "numbers": [{"what": "travel", "value": "30 deg", "how": "measured on the drawing"}], "material": "PETG", "print_side": "bottom down", "target": 2}
 

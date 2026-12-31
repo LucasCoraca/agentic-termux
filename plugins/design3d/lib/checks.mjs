@@ -2,7 +2,7 @@
 import { MOVES, Instance, Place, shapeOf, solve } from "./assembly.mjs";
 import { Fault, Q, evaluate, format, round } from "./lang.mjs";
 import { box, boxesApart, moved, normalAt, properties, r } from "./occ.mjs";
-import { Faces, Feature, Frame, SIDES } from "./part.mjs";
+import { Faces, Feature, Frame, SIDES, Thing } from "./part.mjs";
 import { meshOf } from "./mesh.mjs";
 import * as V from "./vec.mjs";
 
@@ -81,6 +81,7 @@ function shapes(v, model) {
   }
   if (v instanceof Faces) { const f = v.on(model.solid); if (!f.length) throw new Fault(`${v.label} is no longer on the part`); return f; }
   if (v instanceof Feature) return v.solids;
+  if (v instanceof Thing) return [v.solid];
   if (v instanceof Frame) return [r.makeVertex(V.originOf(v.m))];
   throw new Fault("this must be a part, a face or a feature");
 }

@@ -1,5 +1,6 @@
 // Pictures without a screen or a graphics card: a small software renderer and PNG writer.
 import { deflateSync } from "node:zlib";
+import { meshOfThing } from "./fit.mjs";
 import { meshOf } from "./mesh.mjs";
 import * as V from "./vec.mjs";
 
@@ -23,7 +24,20 @@ export function scene(model, { explode = 0, hide = [] } = {}) {
   return list.filter(x => !hide.includes(x.id));
 }
 
-export function picture(model, { view = "home", width = 900, height = 700, explode = 0, section = null, hide = [], zoom = 1 } = {}) {
+/** The side to look from first: where the objects on it are seen, not the back of the part. */
+export function firstView(model) {
+  const t = (model.things ?? []).find(t => t.leans);
+  return t && V.dot(t.leans, V.unit(VIEWS.home)) < 0 && t.leans[1] > 0 ? "behind" : "home";
+}
+/** `both`: from the front and from behind, side by side. */
+export function picture(model, q = {}) {
+  if (!q.both) { const { width = 900, height = 700 } = q; return png(width, height, drawn(model, { ...q, view: q.view ?? firstView(model), width, height })); }
+  const width = 620, height = 560, first = firstView(model), [a, b] = [first, first === "home" ? "behind" : "home"].map(view => drawn(model, { ...q, view, width, height }));
+  const row = width * 3 + 1, out = Buffer.alloc((width * 6 + 1) * height);
+  for (let y = 0; y < height; y++) { a.copy(out, y * (width * 6 + 1) + 1, y * row + 1, (y + 1) * row); b.copy(out, y * (width * 6 + 1) + 1 + width * 3, y * row + 1, (y + 1) * row); }
+  return png(width * 2, height, out);
+}
+function drawn(model, { view = "home", width = 900, height = 700, explode = 0, section = null, hide = [], zoom = 1 } = {}) {
   const S = 2, W = width * S, H = height * S, items = scene(model, { explode, hide });
   const dir = V.unit(Array.isArray(view) ? view : VIEWS[view] ?? VIEWS.home);
   const right = V.unit(Math.abs(dir[2]) > 0.999 ? [1, 0, 0] : V.cross([0, 0, 1], dir)), up = V.cross(dir, right);
@@ -37,12 +51,14 @@ export function picture(model, { view = "home", width = 900, height = 700, explo
     for (let i = 0; i < m.lines.length; i += 3) l.push(V.apply(x.pose, [m.lines[i], m.lines[i + 1], m.lines[i + 2]]));
     return { p, n, t: m.triangles, l, c: rgb(x.color) };
   });
+  const glass = (model.things ?? []).map(t => { const m = meshOfThing(t), p = []; for (let i = 0; i < m.vertices.length; i += 3) p.push([m.vertices[i], m.vertices[i + 1], m.vertices[i + 2]]); return { p, t: m.triangles, c: t.room ? [225, 90, 80] : [70, 80, 95] }; });
   const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9], axes = [right, up, dir], world = [[1e9, 1e9, 1e9], [-1e9, -1e9, -1e9]];
   for (const m of meshes) for (let i = 0; i < m.p.length; i += 3) {
     const q = [m.p[i], m.p[i + 1], m.p[i + 2]];
     axes.forEach((a, k) => { const v = V.dot(q, a); if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; });
     for (let k = 0; k < 3; k++) { world[0][k] = Math.min(world[0][k], q[k]); world[1][k] = Math.max(world[1][k], q[k]); }
   }
+  for (const g of glass) for (const q of g.p) axes.forEach((a, k) => { const v = V.dot(q, a); if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; });
   const scale = Math.min(W / (hi[0] - lo[0] || 1), H / (hi[1] - lo[1] || 1)) * 0.86 * zoom, cx = (lo[0] + hi[0]) / 2, cy = (lo[1] + hi[1]) / 2;
   const to = q => [(V.dot(q, right) - cx) * scale + W / 2, H / 2 - (V.dot(q, up) - cy) * scale, V.dot(q, dir)];
   // The cut away half is the one nearer the viewer.
@@ -78,6 +94,22 @@ export function picture(model, { view = "home", width = 900, height = 700, explo
       for (let k = 0; k < 3; k++) color[i * 3 + k] = Math.min(255, m.c[k] * shade + (back ? 40 : 14));
     }
   }
+  // Real objects are like glass, so that the part behind them stays visible; room that must stay empty is reddish.
+  for (const g of glass) for (let t = 0; t < g.t.length; t += 3) {
+    const [a, b, c] = [0, 1, 2].map(k => to(g.p[g.t[t + k]])), area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    // In a section its far side is drawn over everything, so that it shows where it is inside the material.
+    if (cut ? area < 1e-9 : area > -1e-9) continue;
+    const x0 = Math.max(0, Math.ceil(Math.min(a[0], b[0], c[0]))), x1 = Math.min(W - 1, Math.floor(Math.max(a[0], b[0], c[0])));
+    const y0 = Math.max(0, Math.ceil(Math.min(a[1], b[1], c[1]))), y1 = Math.min(H - 1, Math.floor(Math.max(a[1], b[1], c[1])));
+    const deep = cut && [0, 1, 2].map(k => g.p[g.t[t + k]][cut.k]);
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const u = ((b[0] - x) * (c[1] - y) - (b[1] - y) * (c[0] - x)) / area, v = ((c[0] - x) * (a[1] - y) - (c[1] - y) * (a[0] - x)) / area, w = 1 - u - v;
+      if (u < 0 || v < 0 || w < 0) continue;
+      const i = y * W + x;
+      if (cut) { if ((u * deep[0] + v * deep[1] + w * deep[2] - cut.at) * cut.side > 0) continue; } else if (u * a[2] + v * b[2] + w * c[2] <= depth[i]) continue;
+      for (let k = 0; k < 3; k++) color[i * 3 + k] = (color[i * 3 + k] < 0 ? 240 : color[i * 3 + k]) * 0.62 + g.c[k] * 0.38;
+    }
+  }
   const near = 0.45 / scale * S;
   const line = (a, b, ink, over) => {
     const n = Math.ceil(Math.max(Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1]))) || 1;
@@ -104,7 +136,7 @@ export function picture(model, { view = "home", width = 900, height = 700, explo
     for (let j = 0; j < S * S; j++) { const v = color[((y * S + (j >> 1)) * W + x * S + (j & 1)) * 3 + k]; sum += v < 0 ? 246 - 14 * y / height : v; }
     out[y * (width * 3 + 1) + 1 + x * 3 + k] = sum / (S * S);
   }
-  return png(width, height, out);
+  return out;
 }
 
 const CRC = Uint32Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ n >>> 1 : n >>> 1; return n; });

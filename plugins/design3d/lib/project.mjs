@@ -75,7 +75,7 @@ export class Project {
     const files = this.files(), chosen = this.info.main;
     if (chosen && files.includes(chosen)) return chosen;
     const asm = files.filter(f => f.endsWith(".asm")), parts = files.filter(f => f.endsWith(".part"));
-    return asm.find(f => f === "main.asm") ?? asm[0] ?? parts.find(f => f === "main.part") ?? (parts.length === 1 ? parts[0] : null) ?? parts[0] ?? null;
+    return asm.find(f => f === "main.asm") ?? asm[0] ?? parts.find(f => f === "main.part") ?? parts.find(f => f === this.info.first) ?? parts[0] ?? null;
   }
 
   // ---- versions

@@ -9,6 +9,7 @@ import { load } from "../../../plugins/design3d/lib/occ.mjs";
 import { buildPart } from "../../../plugins/design3d/lib/part.mjs";
 import { buildAssembly, solve } from "../../../plugins/design3d/lib/assembly.mjs";
 import { collisions, distance, runChecks, thinnest } from "../../../plugins/design3d/lib/checks.mjs";
+import { bulky, fits } from "../../../plugins/design3d/lib/fit.mjs";
 import { meshOf } from "../../../plugins/design3d/lib/mesh.mjs";
 import { Project } from "../../../plugins/design3d/lib/project.mjs";
 import { readTest } from "../../../plugins/design3d/lib/testfile.mjs";
@@ -35,6 +36,7 @@ const groups = {
     fault("a = box([1 mm, 5 mm, 5 mm])\na = box([1 mm, 5 mm, 5 mm])", /already defined/);
     fault("a = box([b, 5 mm, 5 mm])", /"b" is not defined/, 1);
     fault("a = box([5 mm, 5 mm, 5 mm]) b = 3", /one statement per line|expected/);
+    fault("a = extrude(sketch on yz { o = rect([1 mm, 1 mm]) }, 5 mm)", /a sketch has a line of its own/, 1);
     fault("a = bax(3 mm)", /there is no bax\(\)/, 1);
     fault("a = box([1 mm/0, 5 mm, 5 mm])", /divides by zero/);
     fault("param w = 5 mm in 6 mm..9 mm\na = box([w, w, w])", /outside its range 6 mm\.\.9 mm/, 1);
@@ -100,6 +102,50 @@ const groups = {
     near(thinnest(part("a = box([40 mm, 40 mm, 10 mm])\nh = hole(a.top, at: [16 mm, 0], d: 6 mm)")).mm, 1, 0.03);
     const names = meshOf(part("a = box([10 mm, 10 mm, 10 mm])\nh = hole(a.top, d: 4 mm, depth: 5 mm)\nr = fillet(edges(a.top, a.right), 1 mm)")).groups.map(g => g.name);
     ok(["a", "h.wall", "h.floor", "r"].every(n => names.includes(n)), names.join());
+  },
+  objects() {
+    const said = (body, stands = true) => Object.fromEntries(fits(part(body), { stands }).map(r => [r.text, r]));
+    // A square post: it falls when the corner of its foot is under its middle, atan(10 / 100) and atan(10 / 20).
+    let r = said('material "PLA"\na = box([20 mm, 20 mm, 200 mm])'); equal(said("a = box([20 mm, 20 mm, 200 mm])")["stands on a table"].ok, null); equal(r["stands on a table"].ok, false); match(r["stands on a table"].detail, /tilted by 6°/);
+    match(said('material "PLA"\na = box([20 mm, 20 mm, 40 mm])')["stands on a table"].detail, /tilted by 27°/);
+    // An L with a book against its upright wall: the push that lifts it about the back edge, from the weights alone.
+    const L = 'material "PLA"\nbase = box([100 mm, 100 mm, 10 mm])\nwall = box([100 mm, 10 mm, 100 mm], at: [0, 45 mm, 10 mm])\nlip = box([100 mm, 5 mm, 10 mm], at: [0, 17 mm, 10 mm])\n', book = "thing book = item([60 mm, 150 mm, 20 mm], stands: facing(base, [0, 0, 1]), leans: facing(wall, [0, -1, 0]), mass: 300 g)\n";
+    const p = part(L + book), tap = fits(p, { stands: true }).find(x => /tap/.test(x.text)), room = 50 - (p.mass * p.centre[1] + 300 * 30) / (p.mass + 300);
+    match(tap.detail, /to the back/); near(+tap.detail.match(/with ([\d.]+) N/)[1], (p.mass + 300) * 9.81e-3 * room / (10 + 0.8 * 150), 0.03);
+    r = said(L + book); ok(r["book fits"].ok, r["book fits"].detail);
+    // The edge is 0.5 mm in front of the book; without it the foot slides away.
+    match(said(L.replace(/lip = .*\n/, "") + book.replace("leans: facing(wall, [0, -1, 0])", "leans: facing(wall, [0, -1, 0])"))["book stays in place"].detail, /sliding off to the front/);
+    match(said(L + "thing cup = item(cylinder(d: 20 mm, length: 30 mm, at: [0, 0, 5 mm]))")["cup fits"].detail, /inside the part by 5 mm/);
+    match(said(L + "thing cup = item(cylinder(d: 20 mm, length: 30 mm, at: [0, -30 mm, 25 mm]))")["cup fits"].detail, /in the air, 15 mm/);
+    const box5 = more => said(`a = box([50 mm, 50 mm, 50 mm])\ncut(box([30 mm, 30 mm, 30 mm], at: [0, 0, 10 mm]))\n${more}free hand = box([20 mm, 20 mm, 20 mm], at: [0, 0, 15 mm])`, false)["hand is free"];
+    match(box5("").detail, /closed in/); ok(box5("cut(box([25 mm, 40 mm, 25 mm], at: [0, 20 mm, 12 mm]))\n").ok);
+    match(bulky(part('material "PLA"\na = box([60 mm, 60 mm, 60 mm])')), /268 g, on average 20 mm/); equal(bulky(part('material "PLA"\na = box([200 mm, 100 mm, 4 mm])')), null);
+    // An object that is placed first: 100 mm tall, tilted 30 deg, and what stands on its sides.
+    const T = 'material "PLA"\nthing t = item([40 mm, 100 mm, 10 mm], at: [0, 0, 20 mm], tilt: 30 deg, mass: 100 g)\n', q = part(T + "back = box([40 mm, 60 mm, 5 mm], on: t.back, at: [0, 10 mm, 0])"), up = [0, 0.5, Math.sqrt(0.75)], way = [0, Math.sqrt(0.75), -0.5];
+    V.sub(q.centre, V.add([0, 0, 20], V.add(V.mul(up, 60), V.mul(way, 7.5)))).forEach(d => ok(Math.abs(d) < 1e-3, `off by ${d}`));
+    match(fits(q).find(r => r.ok === false).detail, /nothing is under it/);
+    match(fits(part(T + "ledge = box([40 mm, 30 mm, 5 mm], on: t.bottom)\nback = box([40 mm, 60 mm, 5 mm], on: t.back)")).map(r => r.ok).join(), /^true$/);
+    for (const [side, d] of [["left", [-22.5, 0]], ["right", [22.5, 0]]]) near(part(T + `s = box([10 mm, 10 mm, 5 mm], on: t.${side})`).centre[0], d[0]);
+    // Everything under a tilted plate, against the sum: its shadow times the height, less nothing.
+    near(part("s = drop(box([10 mm, 20 mm, 30 mm], at: [5 mm, 0, 40 mm]))").volume, 10 * 20 * 70);
+    near(part("s = drop(cylinder(d: 10 mm, length: 5 mm, at: [0, 0, 20 mm]))").volume, R * 25 * 25);
+    fault("a = box([5 mm, 5 mm, 5 mm])\na = a - a", /write the change by itself/);
+    match(part("a = box([10 mm, 10 mm, 10 mm])\nb = box([5 mm, 5 mm, 5 mm], at: [0, 0, 13 mm])").notes[0].text, /"b" \(x -2\.5 to 2\.5, y .*\) is 3 mm away from the rest/);
+    match(part("a = box([10 mm, 10 mm, 10 mm])\nb = box([10 mm, 10 mm, 5 mm], at: [10 mm, 0, 10 mm])").notes[0].text, /"b" .*only touched along an edge/);
+    // A pocket of its shape: exactly its size with the gap on five sides, and then it fits.
+    const block = T + "lump = box([80 mm, 60 mm, 60 mm], at: [0, 10 mm, 0])\n";
+    match(fits(part(block)).find(r => !r.ok).detail, /in "lump".*cut\(t, gap: 0\.4 mm\)/);
+    ok(!/"gone"/.test(fits(part(block + "gone = box([10 mm, 60 mm, 60 mm], at: [0, 10 mm, 0])\ncut(gone)")).find(r => !r.ok).detail));
+    ok(fits(part(block + "cut(t, gap: 0.4 mm)")).every(r => r.ok), JSON.stringify(fits(part(block + "cut(t, gap: 0.4 mm)"))));
+    near(part("thing t = item([10 mm, 20 mm, 5 mm], at: [0, 0, 10 mm], tilt: 0 deg)\nb = box([50 mm, 50 mm, 50 mm])\ncut(t, gap: 1 mm)").volume, 125000 - 12 * 7 * 21);
+    near(part("free t = box([10 mm, 10 mm, 10 mm])\nb = box([20 mm, 20 mm, 20 mm])\ncut(t)").volume, 7000);
+    // A solid may take the name of its sketch.
+    near(part("sketch p on xy { o = rect([10 mm, 10 mm]) }\np = extrude(p, 5 mm)").volume, 500);
+    // What is only looked at is not part of the solid; a copy that leaves the first one behind is said.
+    equal(part(L + book).solids?.length ?? 1, part(L).solids?.length ?? 1); near(part(L + book).volume, part(L).volume);
+    match(part("a = box([5 mm, 5 mm, 5 mm])\nb = move(a, [3 mm, 0, 0])").notes.map(n => n.text).join(), /"a" also stays where it was/);
+    near(part("a = box([10 mm, 10 mm, 10 mm])\ncut(box([10 mm, 10 mm, 5 mm]))").volume, 500);
+    fault("a = box([5 mm, 5 mm, 5 mm])\nmove(a, [3 mm, 0, 0])", /needs a name/);
   },
   stress() {
     const beam = part('material "Steel"\nsketch s on yz { o = rect([10 mm, 12 mm]) }\nb = extrude(s, 80 mm)');

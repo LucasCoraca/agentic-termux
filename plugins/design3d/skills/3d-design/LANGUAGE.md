@@ -48,11 +48,36 @@ Changes:
 - `hole(face, at: [x, y], d: 5 mm, depth: 10 mm)`; without depth it goes through. Instead of d: `thread: "M4"` (to be tapped; threads are not drawn) or `clears: "M4"` (a screw passes). `head: "flat"` or `head: "cap"` sinks the screw's head; `sink: 9 mm, sink_depth: 4 mm` any other.
 - `cut(box(…))`, `fillet(edges(…), 2 mm)`, `chamfer(edges(…), 1 mm)`, `shell(body.top, 2 mm)` hollows and leaves that face open
 - `row(feature, count: 4, step: [20 mm, 0, 0])`, `ring(feature, count: 6, around: z)`, `pattern(feature, spin(place(origin: [30 mm, 0, 0]), count: 5))`, `mirror(feature, across: yz)`, `move(feature, [x, y, z])`, `turn(feature, 90 deg, around: x)`
+- `box([w, d, h], on: FACE)` and `cylinder(on: FACE, …)` stand on any face, slanted ones too. `sin(20 deg)`, `cos`, `tan` can be used in every size.
+- `move` and `turn` make another solid; one that has a name already stays too. To place a single solid, do it in one line: `panel = move(turn(extrude(outline, 5 mm), 60 deg, around: x), [0, 10 mm, 5 mm])`. A slanted side is easier drawn as a `polygon` on `yz` and extruded across.
 
 Faces: an extrude has `.start`, `.end` and `.sides`; everything has `.top .bottom .left .right .front .back`: the outermost flat face looking that way (front is −y, towards you). A hole has `.wall` and `.floor`. On `.start` and `.end`, [0, 0] is the sketch's own origin. On other faces it is the middle of the face, with x to the right and y up as you look at it from the front or top.
 Edges: `edges(body.end)` are the edges around a face; `edges(body.end, body.sides)` those between two; add `concave: true` or `along: z`. Round and chamfer last, from large to small; if one does not fit, use a smaller size.
 
 Frames are points with directions, for joints: `frame pin = place(origin: [x, y, z], z: [1, 0, 0])`, `frame pin = axis(bore)`.
+
+## Objects
+Start with the real object, where it should be, and build against its sides. Then no slanted position has to be calculated, whatever the tilt.
+```
+  param lean = 15 deg in 0 deg..30 deg "How far it leans back"
+  thing meter = item([60 mm, 90 mm, 25 mm], at: [0, 0, 50 mm], tilt: lean, mass: 200 g)   // [width, height, thickness]; at is the middle of its foot
+  cheek = box([25 mm, 40 mm, 4 mm], on: meter.left)                  // [across, up along that side, thick]
+  pad = box([20 mm, 10 mm, 4 mm], on: meter.front, at: [0, 30 mm, 0])  // at: moves it on that side
+  post = drop(cylinder(on: meter.left, d: 8 mm, length: 6 mm))       // drop() fills everything under a solid, down to the table at z = 0
+```
+`cut(meter, gap: 0.4 mm)` cuts a pocket of exactly its shape, tilted like it, with that much room around it (not under its foot); `cut(NAME)` works for `free` room too.
+`on:` a side makes a solid that touches it and grows away from it. An object against a shape that exists already is placed with `stands:` and `leans:`, below.
+
+What the part is for (the phone, the bottle, the board) is drawn like glass, `check` tells whether it fits, and it is never printed.
+```
+  let seat = facing(body, [0, 0, 1])                // the flat face that looks most nearly up; of several, the largest
+  let rest = facing(body, [0, -1, 0.3])             // one that looks towards you and a little up
+  thing book = item([150 mm, 210 mm, 25 mm], stands: seat, leans: rest, mass: 600 g)   // [width, height, thickness]
+  free hand = box([90 mm, 40 mm, 30 mm], at: [0, -30 mm, 40 mm])                       // room that must stay empty
+```
+`item([width, height, thickness], stands: FACE)` stands upright on a face; with `leans: FACE` it leans back against that face. The turning is worked out for you. Anything of another shape: `thing jar = item(cylinder(d: 70 mm, length: 90 mm, at: [0, 0, 8 mm]), mass: 400 g)`.
+An object has sides that other things can be put on, wherever it leans: `.top .bottom .left .right .front .back`, looking out of it. A cable that is plugged in below: `free plug = cylinder(on: book.bottom, d: 12 mm, length: 30 mm)`.
+`check` then says whether it fits, whether something stops its foot from sliding, whether the free room is empty and has a way out, and, when the plan says it "stands", at which push it falls over.
 
 ## Assemblies
 ```
@@ -82,6 +107,7 @@ A stress test is `NAME.test.txt`, in JSON. Coordinates are the part's own, in mm
  "loads": [{"name": "5 kg bag", "on": "arm.top", "force": [0, -50, 0]}],
  "target": 3, "duration": "long"}
 ```
+`"table"` in `hold` is what stands on the table. The name of a `thing` in `on` is where it touches the part: the best place for its weight and for pushes on it.
 Mind which face is meant: `.end` of an extrude is where the sketch was pushed to, which may be the side of the thing. `on` and `hold` name faces, a spot: `{"at": [0, -18, 30], "within": 6}`, or the one face through a point: `{"face": [0, -18, 30]}`. Instead of `force` a load may have `"pressure": 0.2` (MPa, into the face) or `"twist": 5` (Nm, around the middle of the face; around the axis of a round wall). `duration` is "short", "long" or "repeated". Printed parts are judged as if pulled across their layers.
 
 ## Tabs

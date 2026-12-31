@@ -107,6 +107,16 @@ function show(view, keepCamera) {
     front.userData.id = i.id; group.matrixAutoUpdate = false; group.add(front, back, line); root.add(group);
     return { id: i.id, mesh: m, group, front, back, line, mat, middle: V.mul(V.add(m.box[0], m.box[1]), 0.5) };
   });
+  // Real objects like glass, room that must stay empty in red. They are looked at only: not chosen, not printed.
+  for (const g of state.glass ?? []) g.removeFromParent();
+  state.glass = (view.things ?? []).map(t => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(Float32Array.from(t.vertices), 3)); g.setIndex(t.triangles);
+    const m = new THREE.Group(), color = t.room ? 0xe15a50 : 0x8090a5;
+    m.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide })), new THREE.LineSegments(new THREE.EdgesGeometry(g, 25), new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.7 })));
+    root.add(m); m.visible = state.tab === "model"; m.box = new THREE.Box3().setFromObject(m);
+    return m;
+  });
   state.values = Object.fromEntries(view.motion.filter(j => MOVES[j.type]).map(j => [j.name, j.value]));
   state.poses = null;
   pose();
@@ -134,7 +144,7 @@ export function pose(poses) {
 }
 /** Hides these parts, or everything else. */
 function hide(ids, others) { state.hidden = new Set(others ? state.parts.map(p => p.id).filter(id => !ids.includes(id)) : [...state.hidden, ...ids]); unmark(); pose(); drawPanel(); }
-const bounds = () => { root.updateMatrixWorld(true); const b = new THREE.Box3(); for (const p of state.parts) if (p.group.visible) b.union(p.front.geometry.boundingBox.clone().applyMatrix4(p.group.matrix)); return b.isEmpty() ? b.setFromObject(scenery) : b; };
+const bounds = () => { root.updateMatrixWorld(true); const b = new THREE.Box3(); for (const p of state.parts) if (p.group.visible) b.union(p.front.geometry.boundingBox.clone().applyMatrix4(p.group.matrix)); for (const g of state.glass ?? []) if (g.visible) b.union(g.box); return b.isEmpty() ? b.setFromObject(scenery) : b; };
 export function aim(name) {
   const b = bounds(), c = b.getCenter(new THREE.Vector3()), r = b.getSize(new THREE.Vector3()).length() / 2 || 50, d = new THREE.Vector3(...(NAMES[name] ?? NAMES.home)).normalize();
   const far = r / Math.sin(camera.fov * Math.PI / 360) * (camera.aspect < 1 ? 1 / camera.aspect : 1) * 0.92;
@@ -319,6 +329,7 @@ const turnTo = p => { const v = new THREE.Vector3(...p), d = v.clone().sub(contr
 const under = (e, things) => { const r = $("canvas").getBoundingClientRect(); ray.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2), camera); return ray.intersectObjects(things, true)[0]; };
 const tools = { THREE, state, scenery, draw, pose, aim, say, api, link, under, turnTo, picture, scenes: $("scenes"), dark, refresh: () => refresh(true) };
 function drawPanel() {
+  for (const g of state.glass ?? []) g.visible = state.tab === "model" && !state.cut;
   const old = document.activeElement?.getAttribute("aria-label"), top = panel.scrollTop;
   if (state.tab === "model") { panel.replaceChildren(...modelPanel()); panel.scrollTop = top; if (old) [...panel.querySelectorAll("[aria-label]")].find(e => e.getAttribute("aria-label") === old)?.focus({ preventScroll: true }); return; }
   if (state.tab === "try") leave = tryPanel(panel, parse("try_it.tab.txt"), tools);

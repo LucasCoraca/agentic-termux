@@ -1,7 +1,7 @@
 {
   "id": "design3d",
   "name": "3D Designs",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Design real, printable 3D objects and mechanisms by talking: an interactive model, moving parts, checks, stress tests, assembly steps and files to print.",
   "author": "Lucas Coraça",
   "homepage": "https://github.com/LucasCoraca/agentic-termux",

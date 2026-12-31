@@ -4,7 +4,7 @@
     {
       "id": "design3d",
       "name": "3D Designs",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "description": "Design real, printable 3D objects and mechanisms by talking: an interactive model, moving parts, checks, stress tests, assembly steps and files to print.",
       "author": "Lucas Coraça",
       "homepage": "https://github.com/LucasCoraca/agentic-termux",
@@ -13,7 +13,7 @@
       "files": [
         {
           "path": "cli.mjs",
-          "sha256": "06a3a1699034996239569ba39f7bd2d993b51d87fb525826e9a986f66442bac4"
+          "sha256": "46b2282eeef0151043ea86547ae172eb8af76fbc3f0724fc2f9bdf375beaf9be"
         },
         {
           "path": "icon.png",
@@ -21,11 +21,11 @@
         },
         {
           "path": "mcp.mjs",
-          "sha256": "0673b8c4683e4c7b6078204d6fdac0735ccaa05de7c4b701610547c5eed083a9"
+          "sha256": "a0bdd2dadaeff5e46ac64a84822eafaa101062381fb48e817fec052601a3b162"
         },
         {
           "path": "plugin.json",
-          "sha256": "de3d5b84163eab7e8e685a2ea18bb43b09c21bf72ca064a09d3cc0a27e852c11"
+          "sha256": "0b82e9556f39bdeaf3408e9c9c1a61058d04780c117a4e066feaefaef5236a48"
         },
         {
           "path": "setup.mjs",
@@ -41,15 +41,19 @@
         },
         {
           "path": "lib/checks.mjs",
-          "sha256": "f1c92ab1fffae816344c8194f629d6cd9cf369493e9aa5b1d79d837a13446194"
+          "sha256": "f8e700d254c8f35b8efd1f50565afdccac23f920d8ffd1f1f09bbd0530d2775f"
         },
         {
           "path": "lib/engine.mjs",
-          "sha256": "cd3046304bab6427309cfc2fe5a2a75b20527054ecff6fe77ffc762bfb52e2df"
+          "sha256": "18f01923a1a17c67612c06fe79fa18911031b9f461dd51505d7c41c3dc75483e"
         },
         {
           "path": "lib/export.mjs",
           "sha256": "52c58e18bdf6a73bec54a42208fa525c54b4471e9948644ffb20f9c0f34f3b9e"
+        },
+        {
+          "path": "lib/fit.mjs",
+          "sha256": "20833669ee3d419fac3cb4a6881e7495a45a2ce9a0e7990eb399293b19cafeef"
         },
         {
           "path": "lib/kernel.mjs",
@@ -57,7 +61,7 @@
         },
         {
           "path": "lib/lang.mjs",
-          "sha256": "118a87480b2cdd945b05a97cebeb955002a1ca7a76692daec409505532aec25b"
+          "sha256": "b7f53bffb86ec0348180c9fb83a2f0b21bf43282990c1ed0a7f97756ea43b21a"
         },
         {
           "path": "lib/loads.mjs",
@@ -81,7 +85,7 @@
         },
         {
           "path": "lib/part.mjs",
-          "sha256": "0c6a06b3b2352f9e5f9f834beb3248c3c5af3e5d2e1c76abfc16593c70526bfd"
+          "sha256": "65296052c23b77edff02db66907728577e3f3adba9ec9f03668738497b2da122"
         },
         {
           "path": "lib/printing.mjs",
@@ -89,11 +93,11 @@
         },
         {
           "path": "lib/process.mjs",
-          "sha256": "b843746cbb944dd35cf224129e4439553d35c89d01651e89c8c6db1cc19dd5e2"
+          "sha256": "550b4120d7e907258d1a7d7de8768063917dd3c20c8f32dd86b0ab58a88c6baa"
         },
         {
           "path": "lib/project.mjs",
-          "sha256": "0fd381e40b4f2112570260d34dd7aa1948d65a9d08018e527ac8ae85684653ef"
+          "sha256": "b6588a437d9b5a14e339cba7e85e3f2bcaa989269fc0a93df49f732a0159f63c"
         },
         {
           "path": "lib/pull.mjs",
@@ -101,7 +105,7 @@
         },
         {
           "path": "lib/render.mjs",
-          "sha256": "1fd60c4e2a7426b0098e53fc9041d1cfca9215cd10b53fc644e5b88dc436f858"
+          "sha256": "05d8462396ab6823ebc9344677b603622ef81d1b580d260fe57eb8fb9b252a86"
         },
         {
           "path": "lib/server.mjs",
@@ -121,19 +125,19 @@
         },
         {
           "path": "lib/stress.mjs",
-          "sha256": "502e72719a1b7296e126a81246afec41706f2f653384022c4582510f1750b6b6"
+          "sha256": "d763c6015eb74075961079d32b57ab00c6a235bb3e88a651780ca8d618731e35"
         },
         {
           "path": "lib/tabs.mjs",
-          "sha256": "49d6fe329c0705363f3fa088a1173f34784112ab4da420534b51d12826448f27"
+          "sha256": "d19b81747125d635a64398597119e9ba1b807542044764d77ae977ed851a872a"
         },
         {
           "path": "lib/tasks.mjs",
-          "sha256": "b77cb91c2accf09d3352c898c230daedde3464b213137e5c16918a9e0179bc7c"
+          "sha256": "44340cb0a9da29b0bc198b736a43b69124bc2049799c34f9b3ad984cc2a28bb0"
         },
         {
           "path": "lib/testfile.mjs",
-          "sha256": "ff6dfa049f286285f3e35f16954afa4655a14f0da487e98eb852be1c747b80f8"
+          "sha256": "9ac12d8b0a65eb0b75e9d64b480bb5476c38058a68f70d0e9b79b6ab63c24899"
         },
         {
           "path": "lib/vec.mjs",
@@ -141,15 +145,15 @@
         },
         {
           "path": "skills/3d-design/LANGUAGE.md",
-          "sha256": "439e121430afe0c7ebacbc9c36bc2dc934f3022a61f303b6dc72d8cb9d682190"
+          "sha256": "d502da0785e37890c9dec0dabb3bd6a6c84ba13a77ab330795efa36b9a664648"
         },
         {
           "path": "skills/3d-design/SHORT.md",
-          "sha256": "6020a919aa0ae2878d7b2daf4d829afbf1d33d286b69a0e3009f78b0e8f2ed5c"
+          "sha256": "9813fe02bc356508fe0799204271a7031da49d8301aa48c060cfdc2d44dfd5cf"
         },
         {
           "path": "skills/3d-design/SKILL.md",
-          "sha256": "25a895ebf060d3f767f04aa874f83c3e4faaedf3967c111f92cd1c06de65491d"
+          "sha256": "d8dc2442d16dfb55871270d288386e066d196b926586d051d5904a8b3a069c71"
         },
         {
           "path": "viewer/index.html",
@@ -181,7 +185,7 @@
         },
         {
           "path": "viewer/viewer.js",
-          "sha256": "0b1df7e09d8120523c900419e33ec65051fa7c05ca794aed9ace781fd41c6942"
+          "sha256": "222a08fb525296cb0f5026c761916f4d84a9d595ad2f1d4af9a331f9199f3cec"
         }
       ]
     },

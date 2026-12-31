@@ -186,7 +186,7 @@ export function parse(text, file) {
 
   function block(kind) {
     need("{");
-    const out = [], names = new Set();
+    const out = [], names = new Map();
     for (;;) {
       lines();
       if (take("}")) return out;
@@ -197,8 +197,9 @@ export function parse(text, file) {
       if (!peek("}")) need("nl", "the end of the line (one statement per line)");
       if (s.name) {
         if (!NAME.test(s.name)) throw new Fault(`the name "${s.name}" must be lowercase letters, digits and underscores`, { file, line });
-        if (names.has(s.name)) throw new Fault(`"${s.name}" is already defined; each name is used once`, { file, line });
-        names.add(s.name);
+        // panel = extrude(panel, …): the solid takes over the name of its sketch.
+        if (names.has(s.name) && !(names.get(s.name) === "sketch" && s.type === "let")) throw new Fault(`"${s.name}" is already defined; each name is used once. To change a solid you have, write the change by itself: cut(…) takes away from the part, and any new solid with its own name is joined to it`, { file, line });
+        names.set(s.name, s.type);
       }
       out.push(s);
     }
@@ -238,7 +239,7 @@ export function parse(text, file) {
         if (!take("name", "on")) fail('expected "on" and a plane: sketch NAME on xy { … }');
         return { type: "sketch", name, on: expr(), body: block("sketch") };
       }
-      case "use": case "frame": case "joint": {
+      case "use": case "frame": case "joint": case "thing": case "free": {
         const name = need("name", "a name").value;
         need("=");
         return { type: word, name, expr: expr() };
@@ -256,6 +257,9 @@ export function parse(text, file) {
       }
     }
     p--;
+    // cut(…) by itself can only mean one thing: it gets a name of its own.
+    if (kind === "part" && next === "(" && ["cut", "hole", "fillet", "chamfer", "shell"].includes(word)) return { type: "let", name: `${word}_line${tokens[p].line}`, expr: expr() };
+    if (kind === "part" && next === "(") fail(`${word}() makes something new and needs a name: NAME = ${word}(…)${["turn", "move"].includes(word) ? `. To put a solid somewhere else, do it where it is made, in one line: panel = move(turn(extrude(outline, 5 mm), 60 deg, around: x), [0, 10 mm, 0])` : ""}`);
     return fail(`"${word}" is not a statement here; a feature is written NAME = …`);
   }
 
@@ -294,6 +298,7 @@ export function parse(text, file) {
   }
   function atom() {
     const at = here(), t = tokens[p];
+    if (t.type === "name" && t.value === "sketch" && tokens[p + 1].type === "name") fail("a sketch has a line of its own, above: sketch side on yz { outline = … }, and then: rib = extrude(side, 5 mm)");
     if (take("number")) return { e: "value", value: t.unit ? quantity(t.value, t.unit) : t.value, at };
     if (take("string")) return { e: "value", value: t.value, at };
     if (take("(")) { const e = expr(); need(")"); return e; }
@@ -332,6 +337,7 @@ const MATH = {
   tan: x => Math.tan(angle(x, "the angle of tan()") * Math.PI / 180),
   asin: unit1(x => new Q(Math.asin(x) * 180 / Math.PI, D(0, 1))),
   acos: unit1(x => new Q(Math.acos(x) * 180 / Math.PI, D(0, 1))),
+  atan2: (y, x) => { const a = y instanceof Q ? y : new Q(y), b = x instanceof Q ? x : new Q(x); return new Q(Math.atan2(a.v, b.v) * 180 / Math.PI, D(0, 1)); },
   atan: unit1(x => new Q(Math.atan(x) * 180 / Math.PI, D(0, 1))),
   sqrt: x => {
     if (dimOf(x).some(n => n % 2)) throw new Fault("sqrt() needs a number, or an area");

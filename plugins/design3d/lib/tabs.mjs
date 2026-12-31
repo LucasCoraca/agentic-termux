@@ -106,7 +106,11 @@ export const shown = v => format(v);
 export function readBuild(tab, view, file = "build_it.tab.txt") {
   const wrong = m => { throw new Fault(m, { file }); };
   const ids = view.instances.map(i => i.id);
+  // One part has only one name to give, and nothing to put together.
+  const only = ids.length === 1 && !list(tab.steps).some(s => list(s.moves).some(m => m.add !== undefined)) ? { add: ids[0], from: "+z" } : null;
   const steps = list(tab.steps).map((s, n) => {
+    if (only && !n) s = { ...s, moves: [only] };
+    if (ids.length === 1) s = { ...s, moves: list(s.moves).map(m => ({ ...m, add: ids[0] })) };
     if (typeof s.title !== "string") wrong(`step ${n + 1} needs a "title"`);
     const moves = list(s.moves).map(m => {
       if (!ids.includes(m.add)) wrong(`step ${n + 1} adds "${m.add}", which is not in the design; there are ${ids.join(", ")}`);

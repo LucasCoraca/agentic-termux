@@ -1,5 +1,5 @@
 // One .part file -> one solid. Statements run in order: a solid adds material, cut() and hole() take it away.
-import { Fault, Q, amount, angle, count, evaluate, format, len, parse, plain } from "./lang.mjs";
+import { Fault, Q, amount, angle, count, evaluate, format, len, parse, plain, round } from "./lang.mjs";
 import { material as findMaterial, materialNames } from "./materials.mjs";
 import { box, isFlat, moved, normalAt, properties, r, reason, remarks, samples, touches, valid } from "./occ.mjs";
 import { Outline, combine, only, outlines, pieces, point, radius } from "./sketch.mjs";
@@ -153,6 +153,36 @@ export class Feature {
   }
 }
 
+/**
+ * A real object that the part must fit, or room that must stay empty. It is drawn and checked, but is never part of the
+ * solid. `sides` are frames in the middle of its sides, looking out, so that other things can be placed on it.
+ */
+export class Thing {
+  constructor(solid, more = {}) { Object.assign(this, { mass: null, sides: null, leans: null }, more, { solid }); }
+  get(name) { return this.sides?.[name] ?? (Object.hasOwn(SIDES, name) || ["start", "end", "sides", "axis", "frame"].includes(name) ? this.feature?.get(name) : undefined); }
+}
+
+/** Which pieces are loose, where they are and how far from the rest. */
+function loose(part, known) {
+  const all = part.solid.solids.map(s => ({ s, v: properties(s).volume })).sort((a, b) => b.v - a.v).map(x => x.s), made = [...known.values()].filter(f => f instanceof Feature && f.solids.length && !f.removes && !f.modifies);
+  const called = piece => made.filter(f => f.solids.some(s => { try { return properties(s.intersect(piece)).volume > 0.01; } catch { return false; } })).map(f => `"${f.name}"`);
+  return all.slice(1, 4).map(s => {
+    const gap = Math.min(...all.filter(o => o !== s).map(o => r.measureDistanceBetween(s, o))), [lo, hi] = box(s), of = [0, 1, 2].map(k => `${"xyz"[k]} ${round(lo[k], 1)} to ${round(hi[k], 1)}`).join(", ");
+    return `: ${called(s).join(" and ") || "a piece"} (${of} mm) is ${gap < 0.01 ? "only touched along an edge or a point; let it go at least 1 mm into the rest" : `${round(gap, 1)} mm away from the rest; move it or make it longer until it goes into the rest`}`;
+  }).join("");
+}
+
+/** A block [width, height, thickness] with the middle of its foot at a point; `out` is where its front looks. */
+function standingThing([w, h, t], foot, up, out, more) {
+  const side = V.cross(up, out), pose = V.frame(foot, up, side), ahead = V.turn(V.inverse(pose), V.add(foot, out)), deep = Math.abs(ahead[1]) > 0.5;
+  const block = g => moved(r.makeBaseBox((deep ? w : t) + 2 * g, (deep ? t : w) + 2 * g, h + g), pose), solid = block(0), no = v => V.mul(v, -1), c = (o, z, x) => new Frame(V.frame(o, z, x));
+  const centre = V.add(foot, V.mul(up, h / 2)), by = (d, l) => V.add(centre, V.mul(d, l / 2));
+  // On the front and the back, y goes up along the object; on the bottom and the top it goes to its front.
+  return new Thing(solid, { mass: more.mass, size: [w, h, t], grown: block, leans: more.tilted ? out : null, floor: more.floor ?? [0, 0, 1], sides: {
+    bottom: c(foot, no(up), side), top: c(by(up, h), up, no(side)), front: c(by(out, t), out, side), back: c(by(out, -t), no(out), no(side)),
+    right: c(by(side, w), side, no(out)), left: c(by(side, -w), no(side), out), center: c(centre, up, side) } });
+}
+
 const vector = (v, what) => {
   if (v?.axis) return { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }[v.axis];
   if (!Array.isArray(v) || v.length !== 3) throw new Fault(`${what} is written [x, y, z]`);
@@ -174,7 +204,7 @@ export function buildPart(file, files, given = {}, stack = []) {
   const doc = parse(files.read(file), file);
   if (doc.kind !== "part") throw new Fault(`${file} is an assembly; a part is needed here`, { file });
   const part = {
-    file, title: doc.title, kind: "part", params: [], frames: {}, checks: [], made: [], warnings: [], notes: [], features: [], threads: [],
+    file, title: doc.title, kind: "part", params: [], frames: {}, checks: [], things: [], made: [], warnings: [], notes: [], features: [], threads: [],
     color: null, material: null, density: null, role: null, solid: null,
   };
   const names = new Map([["x", { axis: "x" }], ["y", { axis: "y" }], ["z", { axis: "z" }]]);
@@ -187,6 +217,7 @@ export function buildPart(file, files, given = {}, stack = []) {
     if (v instanceof Frame) return v.m;
     if (v instanceof Faces) return v.frame();
     if (v instanceof Feature && v.named?.frame) return v.named.frame.m;
+    if (v instanceof Thing) throw new Fault(`${what} needs one side of that object, like NAME.bottom`);
     throw new Fault(`${what} must be a plane (xy, yz, zx), a flat face like body.top, or a frame`);
   };
   const facesOf = (v, what) => {
@@ -227,6 +258,61 @@ export function buildPart(file, files, given = {}, stack = []) {
       const about = n.around ? (n.around.axis ? V.frame([0, 0, 0], vector(n.around, "around")) : frameOf(n.around, "around")) : WORLD.xy;
       const step = n.angle ? angle(n.angle, "angle") : 360 / k;
       return Array.from({ length: k }, (_, i) => new Frame(V.compose(V.rotation(V.zOf(about), step * i, V.originOf(about)), m)));
+    },
+    /** The flat face of a solid that looks most nearly this way; of several, the largest. */
+    facing(args, n) {
+      only(n, [], "facing()");
+      const f = args[0], way = vector(args[1], "the direction");
+      if (!(f instanceof Feature) || !f.solids.length) throw new Fault("facing() takes a solid and a direction, like facing(body, [0, -1, 0.5])");
+      const all = f.solids.flatMap(s => s.faces).filter(isFlat).map(x => ({ x, dot: V.dot(normalAt(x, samples(x)[0]), way), area: r.measureArea(x) }));
+      const most = Math.max(...all.map(a => a.dot));
+      if (!(most > 0.5)) throw new Fault(`"${f.label}" has no flat face that looks towards [${way.map(v => +v.toFixed(2)).join(", ")}]`);
+      return f.pick([all.filter(a => a.dot > most - 0.002).sort((a, b) => b.area - a.area)[0].x], "facing");
+    },
+    /** A real object: a solid where it is, or a size [width, height, thickness] that is put against faces of the part. */
+    item(args, n) {
+      only(n, ["leans", "stands", "mass", "at", "tilt"], "item()");
+      const mass = n.mass === undefined ? null : amount(n.mass, "g", "mass");
+      if (args[0] instanceof Feature) {
+        if (n.leans || n.stands) throw new Fault("leans: and stands: place a size, like item([72 mm, 148 mm, 8 mm], stands: floor); a solid is placed with its own at:");
+        return new Thing(solidsOf(args[0], "the object").reduce((a, b) => a.fuse(b)), { mass, feature: args[0] });
+      }
+      const [w, h, t] = place3(args[0], "the size [width, height, thickness]");
+      if (!(w > 0 && h > 0 && t > 0)) throw new Fault("an object needs three sizes above 0: [width, height, thickness]");
+      if (n.at !== undefined || n.tilt !== undefined) {
+        if (n.stands || n.leans) throw new Fault("place it either with at: and tilt:, or with stands: and leans:");
+        const tilt = n.tilt === undefined ? 0 : angle(n.tilt, "tilt"), a = tilt * Math.PI / 180;
+        if (Math.abs(tilt) > 90) throw new Fault("tilt: is how far it leans back from upright, at most 90 deg");
+        return standingThing([w, h, t], place3(n.at ?? 0, "at"), [0, Math.sin(a), Math.cos(a)], [0, -Math.cos(a), Math.sin(a)], { mass, tilted: tilt > 0 });
+      }
+      if (!n.stands) throw new Fault("say where the object is: at: [0, 0, 20 mm], tilt: 20 deg (the middle of its foot, and how far it leans back), or which face of the part it stands on: stands: facing(body, [0, 0, 1])");
+      const s = frameOf(n.stands, "stands"), m = V.zOf(s), q = V.originOf(s), gap = 0.02;
+      if (m[2] < 0.2) throw new Fault("the face it stands on does not look up. The face must look up at the object: stands: facing(body, [0, 0, 1]). Easier: place it with at: and tilt:, like item([72 mm, 148 mm, 8 mm], at: [0, 0, 20 mm], tilt: 20 deg)")
+      let out, up, at;
+      if (n.leans) {
+        const l = frameOf(n.leans, "leans"); out = V.zOf(l); at = V.originOf(l);
+        if (out[2] > 0.985) throw new Fault("the face it leans on lies flat; name the steep one, like facing(body, [0, -1, 0.5])");
+        if (out[2] < -0.05) throw new Fault("the face it leans on hangs over: the object would fall away from it");
+        up = V.unit(V.sub([0, 0, 1], V.mul(out, out[2])));
+      } else { up = m; out = V.unit(V.sub([0, -1, 0], V.mul(up, -up[1]))); at = V.sub(q, V.mul(out, t / 2)); }
+      const side = V.cross(up, out), lean = V.add(at, V.mul(out, gap));
+      // Down along the lean until its lowest corner is on the face.
+      const low = Math.max(...[[0, 0], [t, 0]].map(([d]) => V.dot(V.sub(q, V.add(lean, V.mul(out, d))), m) / V.dot(up, m))) + gap;
+      const foot = V.add(lean, V.mul(up, low));
+      return standingThing([w, h, t], V.add(foot, V.mul(out, t / 2)), up, out, { mass, tilted: !!n.leans, floor: m });
+    },
+    /** Fills everything under a solid, down to the table at z = 0. */
+    drop(args, n) {
+      only(n, [], "drop()");
+      const out = [];
+      for (const s of solidsOf(args[0], "what drop() takes")) {
+        const [lo, hi] = box(s), deep = hi[2] + 1;
+        if (hi[2] <= 0) throw new Fault("drop() fills down to the table at z = 0, and this solid is below it");
+        let all = s;
+        for (const f of s.faces) if (Math.abs(normalAt(f, samples(f)[0])[2]) > 1e-6 || !isFlat(f)) all = all.fuse(r.basicFaceExtrusion(f, new r.Vector([0, 0, -deep])));
+        out.push(all.intersect(r.makeBaseBox(hi[0] - lo[0] + 2, hi[1] - lo[1] + 2, deep).translate((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, 0)));
+      }
+      return new Feature("drop", out);
     },
     // ---- solids
     extrude(args, n) {
@@ -295,10 +381,11 @@ export function buildPart(file, files, given = {}, stack = []) {
       return new Feature("tube", [solid]);
     },
     box(args, n) {
-      only(n, ["at", "size"], "box()");
+      only(n, ["at", "size", "on"], "box()");
       const [x, y, z] = place3(n.size ?? args[0], "size"), [a, b, c] = place3(n.at ?? 0, "at");
       if (!(x > 0 && y > 0 && z > 0)) throw new Fault("a box needs three sizes above 0");
-      return new Feature("box", [r.makeBaseBox(x, y, z).translate(a, b, c)]);
+      const solid = r.makeBaseBox(x, y, z).translate(a, b, c);
+      return new Feature("box", [n.on ? moved(solid, frameOf(n.on, "on")) : solid]);
     },
     cylinder(args, n) {
       only(n, ["d", "r", "length", "on", "at"], "cylinder()");
@@ -351,9 +438,12 @@ export function buildPart(file, files, given = {}, stack = []) {
       return new Feature("import", [n.scale ? s.clone().scale(plain(n.scale, "scale")) : s.clone()]);
     },
     // ---- changes
-    cut(args) {
+    cut(args, n) {
+      only(n, ["gap"], "cut()");
       if (!args.length) throw new Fault("cut() needs the solid to take away");
-      return new Feature("cut", args.flatMap(a => solidsOf(a, "what cut() takes away")), { removes: true, named: args[0].named });
+      const gap = n.gap === undefined ? 0 : len(n.gap, "gap");
+      if (gap && !args.every(a => a instanceof Thing && a.grown)) throw new Fault("gap: is for an object made with item([width, height, thickness], …), like cut(phone, gap: 0.4 mm)");
+      return new Feature("cut", args.flatMap(a => a instanceof Thing ? [gap ? a.grown(gap) : a.solid] : solidsOf(a, "what cut() takes away")), { removes: true, named: args[0].named });
     },
     keep: args => new Feature("keep", solidsOf(args[0], "what keep() keeps"), { modifies: s => s.intersect(args[0].solids.reduce((a, b) => a.fuse(b))) }),
     hole(args, n) {
@@ -436,11 +526,11 @@ export function buildPart(file, files, given = {}, stack = []) {
       const base = f?.named?.frame?.m ?? V.IDENTITY;
       return copies(f, at.map(a => a instanceof Frame ? V.compose(a.m, V.inverse(base)) : V.shift(place3(a, "a distance"))));
     },
-    move: args => copies(args[0], [V.shift(place3(args[1], "the distance"))]),
+    move: args => elsewhere(args[0], V.shift(place3(args[1], "the distance"))),
     turn: (args, n) => {
       only(n, ["around"], "turn()");
       const about = !n.around || n.around.axis ? V.frame([0, 0, 0], n.around ? vector(n.around, "around") : [0, 0, 1]) : frameOf(n.around, "around");
-      return copies(args[0], [V.rotation(V.zOf(about), angle(args[1], "the angle"), V.originOf(about))]);
+      return elsewhere(args[0], V.rotation(V.zOf(about), angle(args[1], "the angle"), V.originOf(about)));
     },
     /** With its mirror image; `only: true` leaves the original out. */
     mirror(args, n) {
@@ -481,6 +571,12 @@ export function buildPart(file, files, given = {}, stack = []) {
       }
     } });
   }
+  /** One copy in another place. A solid that has a name already stays in the part as well, which is seldom meant. */
+  function elsewhere(f, m) {
+    const out = copies(f, [m]);
+    if (f instanceof Feature && out instanceof Feature) out.first = f.first ?? (f.name && !f.removes ? f.name : undefined);
+    return out;
+  }
   function copies(f, poses) {
     if (Array.isArray(f) && f.every(x => x instanceof Frame)) return f.flatMap(x => poses.map(m => new Frame(V.compose(m, x.m))));
     if (f instanceof Frame) { const list = poses.map(m => new Frame(V.compose(m, f.m))); return list.length === 1 ? list[0] : list; }
@@ -520,6 +616,7 @@ export function buildPart(file, files, given = {}, stack = []) {
   function add(name, v) {
     if (!(v instanceof Feature)) return;
     v.name = name;
+    if (v.first && v.first !== name) part.notes.push({ file, line: statement.line, text: `"${v.first}" also stays where it was: "${name}" is a second solid. If only one is meant, write it in one line: ${name} = move(turn(extrude(…), …), …)` });
     const before = part.solid;
     let out;
     if (v.modifies) out = v.modifies(need());
@@ -584,9 +681,17 @@ export function buildPart(file, files, given = {}, stack = []) {
           names.set(s.name, v); part.frames[s.name] = v;
           break;
         }
+        case "thing": case "free": {
+          const v = evaluate(s.expr, scope), t = v instanceof Thing ? v : v instanceof Feature ? functions.item([v], {}) : null;
+          if (!t) throw new Fault(`${s.type} takes a solid or item(…), like ${s.type === "free" ? "free plug = cylinder(on: phone.bottom, d: 12 mm, length: 25 mm)" : "thing phone = item([72 mm, 148 mm, 8 mm], leans: rest, stands: floor, mass: 170 g)"}`);
+          Object.assign(t, { name: s.name, room: s.type === "free", line: s.line });
+          names.set(s.name, t); part.things.push(t);
+          break;
+        }
         case "check": part.checks.push(s); break;
         case "let": {
           const v = evaluate(s.expr, scope);
+          if (v instanceof Thing) throw new Fault(`write thing ${s.name} = item(…)`);
           names.set(s.name, v);
           add(s.name, v);
           break;
@@ -604,7 +709,7 @@ export function buildPart(file, files, given = {}, stack = []) {
   if (!part.solid) throw new Fault("this part makes no solid", { file });
   if (!valid(part.solid)) part.notes.push({ file, text: "the finished solid is damaged: change the last feature", fault: true });
   const solids = part.solid.solids?.length ?? 1;
-  if (solids > 1) part.notes.push({ file, text: `the part is in ${solids} pieces that do not touch`, fault: true });
+  if (solids > 1) part.notes.push({ file, text: `the part is in ${solids} pieces that do not touch${loose(part, names)}`, fault: true });
   const { volume, centre } = properties(part.solid);
   Object.assign(part, { volume, centre, box: box(part.solid), solids });
   const m = part.material && findMaterial(part.material);

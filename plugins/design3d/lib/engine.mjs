@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { buildAssembly, setPose, solve } from "./assembly.mjs";
 import { bestWay, boxAt, collisions, runChecks } from "./checks.mjs";
 import { FORMATS } from "./export.mjs";
+import { bulky, fits, meshOfThing } from "./fit.mjs";
 import { Fault, parse, round, setParam } from "./lang.mjs";
 import { meshOf } from "./mesh.mjs";
 import { load, r, reason } from "./occ.mjs";
@@ -65,6 +66,8 @@ function summary(model) {
   const size = [0, 1, 2].map(k => Math.max(...boxes.map(b => b[1][k])) - Math.min(...boxes.map(b => b[0][k])));
   return {
     file: model.file, title: model.title, kind: model.kind, size: size.map(v => round(v, 2)), volume: model.volume, mass: model.mass,
+    things: (model.things ?? []).map(t => ({ name: t.name, room: t.room, mass: t.mass, size: t.size ?? null })),
+    names: model.kind === "part" ? model.features.map(f => f.name) : [],
     notes: notes.map(n => ({ ...n })), warnings: [...model.warnings, ...parts.filter(p => p !== model).flatMap(p => p.warnings)],
     parts: parts.map(p => ({ file: p.file, title: p.title, count: model.kind === "assembly" ? model.instances.filter(i => i.part === p).length : 1, material: p.material,
       mass: p.mass, size: p.box[1].map((v, k) => round(v - p.box[0][k], 2)), features: p.features, params: p.params, made: p.made, threads: p.threads, role: p.role })),
@@ -86,9 +89,10 @@ const ops = {
     posed(m);
     if (m.kind === "assembly") for (const p of partsOf(m)) if (p.checks.length) out.push(...runChecks(p));
     out.push(...runChecks(m));
+    if (m.kind === "part") out.push(...fits(m, { stands: !!q.stands }));
     let drawn = null;
     if (m.kind === "assembly" && !m.checks.some(c => c.text.startsWith("no_collisions"))) drawn = collisions(m).found.map(f => ({ a: f.a, b: f.b, mm: round(f.mm, 2), at: f.at.map(v => round(v, 1)) }));
-    return { checks: out, collisions: drawn };
+    return { unmarked: !!m.things?.some(t => !t.room) && !m.things.some(t => t.room), checks: out, collisions: drawn, bulky: partsOf(m).map(p => ({ title: p.title, text: bulky(p) })).filter(b => b.text) };
   },
   async measure(q) {
     const m = await open(q);
@@ -127,6 +131,7 @@ const ops = {
       ...summary(m), ground: asm ? m.ground.id : null,
       meshes: parts.map((p, i) => { const g = meshOf(p, 0.08); return { file: p.file, title: p.title, color: colorOf(p, i), material: p.material, density: p.density, volume: p.volume, centre: p.centre, box: p.box, groups: g.groups,
         vertices: Float32Array.from(g.vertices), normals: Float32Array.from(g.normals), triangles: Uint32Array.from(g.triangles), lines: Float32Array.from(g.lines) }; }),
+      things: (m.things ?? []).map(t => { const g = meshOfThing(t); return { name: t.name, room: t.room, vertices: [...g.vertices].map(v => round(v, 2)), triangles: [...g.triangles] }; }),
       instances: asm ? m.instances.map(i => ({ id: i.id, mesh: parts.indexOf(i.part), pose: i.pose })) : [{ id: m.title, mesh: 0, pose: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0] }],
       motion: asm ? m.joints.map(j => ({ name: j.name, type: j.type, a: j.a.id, b: j.b.id, fa: j.fa, fb: j.fb, value: j.value, limit: j.limit, pitch: j.pitch, axis: j.axis, follows: j.follows })) : [],
     };
