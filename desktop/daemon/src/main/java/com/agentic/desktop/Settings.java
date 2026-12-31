@@ -450,14 +450,19 @@ final class Settings {
      */
     synchronized JsonObject reasoningBody(Provider p, String model) {
         JsonObject body = new JsonObject();
+        ModelInfo info = info(p, model);
+        String source = info == null ? "" : info.source.toLowerCase(Locale.ROOT);
+        boolean local = source.contains("llama") || isLocal(p.baseUrl);
+        int budget = com.termux.agent.core.llm.LlmRequest.thinkingBudget(p.effort);
+        if (local && budget > 0) {
+            body.addProperty("thinking_budget_tokens", budget);
+        }
         if ("default".equals(p.effort)) {
             return body;
         }
         boolean off = "off".equals(p.effort);
         body.addProperty("reasoning_effort", off ? "none" : p.effort);
-        ModelInfo info = info(p, model);
-        String source = info == null ? "" : info.source.toLowerCase(Locale.ROOT);
-        if (source.contains("llama") || isLocal(p.baseUrl)) {
+        if (local) {
             JsonObject kwargs = new JsonObject();
             kwargs.addProperty("enable_thinking", !off);
             if (!off) {

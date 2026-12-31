@@ -121,12 +121,17 @@ public final class AgentProviders {
     public static JsonObject reasoningBody(Context c, Provider p, String model) {
         JsonObject body = new JsonObject();
         String effort = effort(c, p);
+        boolean local = p != null && isLocal(c, p.baseUrl, model);
+        int budget = com.termux.agent.core.llm.LlmRequest.thinkingBudget(effort);
+        if (local && budget > 0) {
+            body.addProperty("thinking_budget_tokens", budget);
+        }
         if (EFFORT_DEFAULT.equals(effort)) {
             return body;
         }
         boolean off = EFFORT_OFF.equals(effort);
         body.addProperty("reasoning_effort", off ? "none" : effort);
-        if (p != null && isLocal(c, p.baseUrl, model)) {
+        if (local) {
             JsonObject kwargs = new JsonObject();
             kwargs.addProperty("enable_thinking", !off);
             if (!off) {

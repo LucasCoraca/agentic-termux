@@ -8,6 +8,21 @@ import java.util.List;
 
 public final class LlmRequest {
 
+    /**
+     * How many tokens a model on a llama.cpp server may think before each answer, for an effort; the
+     * server then ends the thought and the model goes on with what it has. Small models otherwise go
+     * round in circles for minutes, and that also fills their context. 0: no limit.
+     */
+    public static int thinkingBudget(String effort) {
+        switch (effort) {
+            case "off": case "none": return 0;
+            case "minimal": case "low": return 1024;
+            case "high": return 16384;
+            case "xhigh": case "max": return 0;
+            default: return 4096;
+        }
+    }
+
     private final String model;
     private final List<Message> messages;
     private final List<ToolSpec> tools;
